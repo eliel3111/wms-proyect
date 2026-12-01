@@ -1,3 +1,4 @@
+//wms-backend/controllers/pickingController.js
 import { db } from "../db.js";
 import { getActiveStorageLocationByCode } from "../services/locationService.js";
 import { reserveInventoryForMove } from "../services/pickingBestRoute.js"
@@ -4572,7 +4573,6 @@ return res.status(200).json({
 }
 
 
-
 export async function getAssignedPickings(req, res) {
   console.log("🟦 ----[START] Get Assigned Pickings Endpoint----");
 
@@ -4581,11 +4581,7 @@ export async function getAssignedPickings(req, res) {
   try {
     const userId = req.user?.id;
 
-    console.log("📥 userId recibido desde req.user:", userId);
-
     if (!userId) {
-      console.log("❌ Usuario no autenticado o id no disponible");
-
       return res.status(401).json({
         success: false,
         title: "No autorizado",
@@ -4594,9 +4590,7 @@ export async function getAssignedPickings(req, res) {
     }
 
     await client.query("BEGIN");
-    console.log("🔐 BEGIN TRANSACTION");
 
-    // 1) Buscar picker por user_id
     const pickerResult = await client.query(
       `
       SELECT id
@@ -4607,9 +4601,7 @@ export async function getAssignedPickings(req, res) {
       [userId]
     );
 
-    if (!pickerResult.rows.length) {
-      console.log("⚠️ Usuario sin permiso de picker");
-
+    if (pickerResult.rowCount === 0) {
       await client.query("ROLLBACK");
 
       return res.status(403).json({
@@ -4620,21 +4612,20 @@ export async function getAssignedPickings(req, res) {
     }
 
     const pickerId = pickerResult.rows[0].id;
-    console.log("✅ Picker encontrado:", pickerId);
 
-    // 2) Buscar todos los stock_picking_id asignados a ese picker
+    // Consultar únicamente las asignaciones vigentes.
+    // Las completed e inactive permanecen como historial.
     const assignmentsResult = await client.query(
       `
       SELECT stock_picking_id
       FROM picking_assignments
       WHERE picker_id = $1
+        AND state = 'active'
       `,
       [pickerId]
     );
 
-    if (!assignmentsResult.rows.length) {
-      console.log("ℹ️ No hay asignaciones para este picker");
-
+    if (assignmentsResult.rowCount === 0) {
       await client.query("ROLLBACK");
 
       return res.json({
@@ -4649,9 +4640,6 @@ export async function getAssignedPickings(req, res) {
       (row) => row.stock_picking_id
     );
 
-    console.log("📦 stockPickingIds encontrados:", stockPickingIds);
-
-    // 3) Buscar masivamente en stock_picking
     const pickingsResult = await client.query(
       `
       SELECT
@@ -4660,7 +4648,7 @@ export async function getAssignedPickings(req, res) {
         order_name,
         erp_cliente
       FROM stock_picking
-      WHERE id = ANY($1::int[])
+      WHERE id = ANY($1::bigint[])
         AND state NOT IN ('cancel', 'done')
         AND picking_type = 'outgoing'
       ORDER BY id DESC
@@ -4668,9 +4656,7 @@ export async function getAssignedPickings(req, res) {
       [stockPickingIds]
     );
 
-    if (!pickingsResult.rows.length) {
-      console.log("ℹ️ No hay pickings pendientes luego del filtro");
-
+    if (pickingsResult.rowCount === 0) {
       await client.query("ROLLBACK");
 
       return res.json({
@@ -4682,8 +4668,11 @@ export async function getAssignedPickings(req, res) {
     }
 
     await client.query("COMMIT");
-    console.log("✅ [SUCCESS] Pickings asignados obtenidos correctamente");
-    console.log("📊 Total pickings devueltos:", pickingsResult.rows.length);
+
+    console.log(
+      "✅ Pickings activos asignados:",
+      pickingsResult.rowCount
+    );
 
     return res.json({
       success: true,
@@ -4713,139 +4702,133 @@ export async function getAssignedPickings(req, res) {
 }
 
 
-
-//Reasignar un picking
+// Reasignar un picking
 export async function reassignPicking(req, res) {
   console.log("🟥----[START] Reassign Picking Endpoint----");
 
-  const client = await db.connect(); // 👈 importante para transacción
+  let client;
+  let inTransaction = false;
 
   try {
-    const { selectedPicker, selectedItem } = req.body;
+    const { selectedPicker, selectedItem } = req.body ?? {};
 
-    console.log("📥 Input:", { selectedPicker, selectedItem });
+    const pickingId = Number(selectedItem?.id);
+    const newPickerId = Number(selectedPicker);
 
-    // 🔹 Validación básica
-    if (!selectedPicker || !selectedItem?.id) {
-      console.log("❌ Datos inválidos");
-      return res.json({
+    if (
+      !Number.isSafeInteger(pickingId) ||
+      pickingId <= 0 ||
+      !Number.isSafeInteger(newPickerId) ||
+      newPickerId <= 0
+    ) {
+      return res.status(400).json({
         success: false,
         message: "Datos inválidos",
       });
     }
 
-    const pickingId = selectedItem.id;
-    const newPickerId = selectedPicker;
+    client = await db.connect();
 
-    // 🔥 INICIAR TRANSACCIÓN
     await client.query("BEGIN");
-    console.log("🔐 BEGIN TRANSACTION");
+    inTransaction = true;
 
-    // 🔹 1. Traer estado + usuario actual en UNA sola query
-    const pickingResult = await client.query(`
-    SELECT *
-    FROM stock_picking
-    WHERE id = $1
-    FOR UPDATE
-  `, [pickingId]);
+    const pickingResult = await client.query(
+      `
+      SELECT id, state, user_id
+      FROM stock_picking
+      WHERE id = $1
+      FOR UPDATE
+      `,
+      [pickingId]
+    );
 
-
-    if (!pickingResult.rows.length) {
-      console.log("❌ Picking no encontrado");
-
+    if (pickingResult.rowCount === 0) {
       await client.query("ROLLBACK");
+      inTransaction = false;
 
-      return res.json({
+      return res.status(404).json({
         success: false,
         message: "Picking no encontrado",
       });
     }
 
-    const { state, user_id: currentUserId } = pickingResult.rows[0];
+    const {
+      state,
+      user_id: currentUserId,
+    } = pickingResult.rows[0];
 
-    console.log("📦 Estado:", state, "| Actual user:", currentUserId);
+    console.log(
+      "📦 Estado:",
+      state,
+      "| Usuario actual:",
+      currentUserId
+    );
 
-    // 🔹 2. Validar estado
     if (state === "done" || state === "cancel") {
-      console.log("⚠️ Picking bloqueado");
-
       await client.query("ROLLBACK");
+      inTransaction = false;
 
-      return res.json({
-        success: true,
-        message: "Picking ya está en estado done/cancel",
+      return res.status(409).json({
+        success: false,
+        message: "El picking ya está en estado done/cancel",
       });
     }
 
-
-
-
-
-
-
-
-
-
-    //LOCK PICKING FOR UPDATe
+    // Conserva la lógica de reserva existente.
     if (state === "confirmed") {
-      // buscar moves
-      const moves = await client.query(`
+      const moves = await client.query(
+        `
         SELECT sm.*, p.sku
         FROM stock_move sm
         JOIN products p ON p.id = sm.product_id
         WHERE sm.picking_id = $1
-        AND sm.state IN ('confirmed', 'partially_available')
-    `, [pickingId]);
+          AND sm.state IN (
+            'confirmed',
+            'partially_available'
+          )
+        `,
+        [pickingId]
+      );
 
-      console.log("NUMERO DE PRODUCTOS EN UN PEDIDO", moves.rowCount);
+      console.log(
+        "NUMERO DE PRODUCTOS EN UN PEDIDO",
+        moves.rowCount
+      );
 
       let totalReserved = 0;
 
-      /* ==============================
-         1️⃣ RESERVAR INVENTARIO
-      ============================== */
-
       for (const move of moves.rows) {
-        //console.log("🚨🚨 ALERTA", move);
-        const result = await reserveInventoryForMove(client, move);
-
-        console.log("Resultado reserva:", result);
+        const result = await reserveInventoryForMove(
+          client,
+          move
+        );
 
         totalReserved += result.reserved;
       }
 
-      /* ==============================
-         2️⃣ VERIFICAR SI SE RESERVÓ ALGO
-      ============================== */
-
       if (totalReserved === 0) {
-        console.log("⚠️ No se pudo reservar inventario");
-
         await client.query("ROLLBACK");
+        inTransaction = false;
 
-        return res.json({
+        return res.status(409).json({
           success: false,
           message: "No se pudo reservar inventario",
         });
       }
-
     }
-    /// 🔹 4. Obtener user_id desde pickers
-    console.log("🔍 Buscando picker en tabla pickers");
 
     const pickerResult = await client.query(
       `
-  SELECT user_id, active
-  FROM pickers
-  WHERE id = $1
-  `,
+      SELECT user_id, active
+      FROM pickers
+      WHERE id = $1
+      `,
       [newPickerId]
     );
 
-    if (!pickerResult.rows.length) {
-      console.log("❌ Picker no encontrado");
-
+    if (pickerResult.rowCount === 0) {
       await client.query("ROLLBACK");
+      inTransaction = false;
 
       return res.status(404).json({
         success: false,
@@ -4853,13 +4836,14 @@ export async function reassignPicking(req, res) {
       });
     }
 
-    const { user_id: userIdObtenido, active } = pickerResult.rows[0];
+    const {
+      user_id: userIdObtenido,
+      active,
+    } = pickerResult.rows[0];
 
-    // 🔹 Validar activo
     if (!active) {
-      console.log("⚠️ Picker inactivo");
-
       await client.query("ROLLBACK");
+      inTransaction = false;
 
       return res.status(400).json({
         success: false,
@@ -4867,376 +4851,418 @@ export async function reassignPicking(req, res) {
       });
     }
 
-    //console.log("👤 user_id obtenido:", userIdObtenido);
-    //console.log("👤 current:", userIdObtenido);
-    // 🧪 VALIDACIÓN PRO: evitar doble update innecesario
-    /*if (currentUserId == userIdObtenido) {
-      console.log("ℹ️ Ya asignado al mismo usuario (desde picker)");
-
-      await client.query("ROLLBACK");
-
-      return res.json({
-        success: true,
-        message: "El picking ya está asignado a este usuario",
-      });
-    }*/
-
-    // 🔹 5. Update stock_picking con user_id REAL
-    console.log("✏️ Actualizando stock_picking.user_id");
-
     await client.query(
       `
-  UPDATE stock_picking 
-  SET 
-      user_id = $1,
-      state = 'assigned'
-  WHERE id = $2
-  `,
+      UPDATE stock_picking
+      SET
+        user_id = $1,
+        state = 'assigned'
+      WHERE id = $2
+      `,
       [userIdObtenido, pickingId]
     );
-    // 🔹 6. Upsert eficiente en picking_assignments
-    console.log("🔄 Upsert picking_assignments");
 
-    await client.query(
+    /*
+     * Si ya existe una asignación active del pedido,
+     * actualiza su picker.
+     *
+     * Si solo existen asignaciones completed o inactive,
+     * crea una fila nueva y conserva el historial.
+     */
+    const assignmentResult = await client.query(
       `
-      INSERT INTO picking_assignments (stock_picking_id, picker_id)
-      VALUES ($1, $2)
+      INSERT INTO picking_assignments (
+        stock_picking_id,
+        picker_id,
+        assignment_datetime,
+        assignment_day,
+        state,
+        completed_datetime
+      )
+      VALUES (
+        $1,
+        $2,
+        NOW(),
+        CURRENT_DATE,
+        'active',
+        NULL
+      )
       ON CONFLICT (stock_picking_id)
-      DO UPDATE SET picker_id = EXCLUDED.picker_id
+        WHERE state = 'active'
+      DO UPDATE SET
+        picker_id = EXCLUDED.picker_id,
+        assignment_datetime =
+          EXCLUDED.assignment_datetime,
+        assignment_day =
+          EXCLUDED.assignment_day,
+        completed_datetime = NULL
+      RETURNING
+        id,
+        stock_picking_id,
+        picker_id,
+        state,
+        completed_datetime
       `,
       [pickingId, newPickerId]
     );
 
-    // 🔥 COMMIT
     await client.query("COMMIT");
+    inTransaction = false;
 
-    console.log("✅ [SUCCESS] Reasignación completada");
+    console.log(
+      "✅ Asignación activa:",
+      assignmentResult.rows[0]
+    );
 
     return res.json({
       success: true,
       message: "Picking reasignado correctamente",
+      assignment: assignmentResult.rows[0],
     });
-
   } catch (error) {
-    console.error("🔥 [ERROR]", error);
-
-    // 🔥 ROLLBACK en error
-    await client.query("ROLLBACK");
-
-    return res.json({
-      success: false,
-      message: "Error interno",
-      error: error.message,
-    });
-
-  } finally {
-    client.release(); // 👈 MUY IMPORTANTE
-    console.log("🔚 [END] Reassign Picking Endpoint");
-  }
-}
-
-
-
-
-//quitar asignacion de picking
-export async function unassignPicking(
-  req,
-  res
-) {
-
-  console.log(
-    "=========================================="
-  );
-
-  console.log(
-    "🚀 [START] UNASSIGN PICKING"
-  );
-
-  console.log(
-    "📥 BODY:",
-    req.body
-  );
-
-  console.log(
-    "=========================================="
-  );
-
-
-  const client =
-    await db.connect();
-
-
-  try {
-
-    const {
-      pickingId
-    } = req.body;
-
-
-    // ==========================================
-    // 1. VALIDAR PICKING ID
-    // ==========================================
-
-    const parsedPickingId =
-      Number(
-        pickingId
-      );
-
-
-    if (
-      !Number.isInteger(
-        parsedPickingId
-      ) ||
-      parsedPickingId <= 0
-    ) {
-
-      return res
-        .status(400)
-        .json({
-          success:
-            false,
-
-          code:
-            "INVALID_PICKING_ID",
-
-          title:
-            "Picking inválido",
-
-          message:
-            "El picking seleccionado no es válido."
-        });
+    if (client && inTransaction) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error(
+          "Error al revertir reasignación:",
+          rollbackError
+        );
+      }
     }
-
-
-    await client.query(
-      "BEGIN"
-    );
-
-
-    console.log(
-      "🔐 BEGIN"
-    );
-
-
-    // ==========================================
-    // 2. CONFIRMAR QUE STOCK_PICKING EXISTE
-    // ==========================================
-
-    const pickingResult =
-      await client.query(
-        `
-        SELECT
-          id,
-          name,
-          state
-
-        FROM stock_picking
-
-        WHERE id = $1
-
-        LIMIT 1
-        `,
-        [
-          parsedPickingId
-        ]
-      );
-
-
-    if (
-      pickingResult.rowCount === 0
-    ) {
-
-      await client.query(
-        "ROLLBACK"
-      );
-
-
-      return res
-        .status(404)
-        .json({
-          success:
-            false,
-
-          code:
-            "PICKING_NOT_FOUND",
-
-          title:
-            "Picking no encontrado",
-
-          message:
-            `No existe un picking con id ${parsedPickingId}.`
-        });
-    }
-
-
-    const picking =
-      pickingResult.rows[0];
-
-
-    console.log(
-      "✅ PICKING ENCONTRADO:",
-      picking
-    );
-
-
-    // ==========================================
-    // 3. ELIMINAR ASIGNACIÓN
-    // ==========================================
-
-    const deleteResult =
-      await client.query(
-        `
-        DELETE FROM picking_assignments
-
-        WHERE stock_picking_id = $1
-
-        RETURNING *
-        `,
-        [
-          parsedPickingId
-        ]
-      );
-
-
-    console.log(
-      "🗑️ ASIGNACIONES ELIMINADAS:",
-      deleteResult.rows
-    );
-
-
-    // ==========================================
-    // 4. NO ESTABA ASIGNADO
-    // ==========================================
-
-    if (
-      deleteResult.rowCount === 0
-    ) {
-
-      await client.query(
-        "ROLLBACK"
-      );
-
-
-      return res
-        .status(404)
-        .json({
-          success:
-            false,
-
-          code:
-            "PICKING_ASSIGNMENT_NOT_FOUND",
-
-          title:
-            "Pedido no asignado",
-
-          message:
-            `El picking ${picking.name} no tiene una asignación activa.`
-        });
-    }
-
-
-    // ==========================================
-    // 5. COMMIT
-    // ==========================================
-
-    await client.query(
-      "COMMIT"
-    );
-
-
-    console.log(
-      "✅ COMMIT"
-    );
-
-
-    // ==========================================
-    // 6. RESPONSE
-    // ==========================================
-
-    return res
-      .status(200)
-      .json({
-        success:
-          true,
-
-        code:
-          "PICKING_UNASSIGNED",
-
-        title:
-          "Pedido desasignado",
-
-        message:
-          `El picking ${picking.name} fue desasignado correctamente.`,
-
-        picking: {
-          id:
-            picking.id,
-
-          name:
-            picking.name
-        },
-
-        deletedAssignments:
-          deleteResult.rowCount
-      });
-
-
-  } catch (
-  error
-  ) {
 
     console.error(
-      "🔥 ERROR UNASSIGN PICKING:",
+      "🔥 [ERROR] Reassign Picking:",
       error
     );
 
-
-    try {
-
-      await client.query(
-        "ROLLBACK"
-      );
-
-    } catch (
-    rollbackError
-    ) {
-
-      console.error(
-        "🔥 Error haciendo rollback:",
-        rollbackError
-      );
-    }
-
-
-    return res
-      .status(500)
-      .json({
-        success:
-          false,
-
-        code:
-          "UNASSIGN_PICKING_ERROR",
-
-        title:
-          "Error desasignando pedido",
-
-        message:
-          error?.message ||
-          "Ocurrió un error desasignando el pedido."
-      });
-
-
+    return res.status(500).json({
+      success: false,
+      message: "Error interno al reasignar el picking",
+    });
   } finally {
-
-    client.release();
-
+    client?.release();
 
     console.log(
-      "🔚 [END] UNASSIGN PICKING"
+      "🔚 [END] Reassign Picking Endpoint"
     );
   }
 }
 
+
+
+// GET /picking/assigned-orders-monitor
+export async function getAssignedOrdersMonitor(req, res) {
+  try {
+    const page = Number(req.query.page ?? 1);
+    const limit = Number(req.query.limit ?? 10);
+
+    const pickerId =
+      req.query.pickerId == null ||
+      req.query.pickerId === ""
+        ? null
+        : Number(req.query.pickerId);
+
+    const search = String(req.query.search ?? "").trim();
+
+    if (
+      !Number.isSafeInteger(page) ||
+      page < 1 ||
+      ![10, 20, 50].includes(limit) ||
+      (pickerId !== null &&
+        (!Number.isSafeInteger(pickerId) || pickerId < 1)) ||
+      search.length > 100
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Filtros o paginación inválidos",
+      });
+    }
+
+    const conditions = [
+      "pa.state = 'active'",
+      "sp.picking_type = 'outgoing'",
+      "sp.state NOT IN ('done', 'cancel')",
+    ];
+
+    const params = [];
+
+    if (pickerId !== null) {
+      params.push(pickerId);
+      conditions.push(
+        `pa.picker_id = $${params.length}`
+      );
+    }
+
+    if (search) {
+      params.push(`%${search}%`);
+
+      conditions.push(
+        `(sp.order_name ILIKE $${params.length}
+          OR sp.name ILIKE $${params.length})`
+      );
+    }
+
+    const where = conditions.join(" AND ");
+
+    const joins = `
+      FROM picking_assignments pa
+      JOIN stock_picking sp
+        ON sp.id = pa.stock_picking_id
+      JOIN pickers p
+        ON p.id = pa.picker_id
+      LEFT JOIN users u
+        ON u.id = p.user_id
+    `;
+
+    // Total después de aplicar filtros.
+    const countResult = await db.query(
+      `
+      SELECT COUNT(*)::int AS total
+      ${joins}
+      WHERE ${where}
+      `,
+      params
+    );
+
+    const total = countResult.rows[0].total;
+    const totalPages = Math.ceil(total / limit);
+    const offset = (page - 1) * limit;
+
+    // Pedidos de la página actual.
+    const ordersResult = await db.query(
+      `
+      SELECT
+        sp.id AS "id",
+        pa.id AS "assignmentId",
+        p.id AS "pickerId",
+
+        COALESCE(
+          NULLIF(sp.order_name, ''),
+          sp.name
+        ) AS "erpOrderNumber",
+
+        COALESCE(
+          NULLIF(sp.erp_cliente, ''),
+          'Sin cliente'
+        ) AS "customer",
+
+        COALESCE(
+          u.full_name,
+          'Sin nombre'
+        ) AS "pickerName",
+
+        'active' AS "status",
+
+        TO_CHAR(
+          pa.assignment_datetime,
+          'YYYY-MM-DD'
+        ) AS "createdAt"
+
+      ${joins}
+
+      WHERE ${where}
+
+      ORDER BY
+        pa.assignment_datetime DESC NULLS LAST,
+        pa.id DESC
+
+      LIMIT $${params.length + 1}
+      OFFSET $${params.length + 2}
+      `,
+      [...params, limit, offset]
+    );
+
+    // Resumen de todos los pedidos activos.
+    // No se limita al picker ni a la búsqueda seleccionados.
+    const summaryResult = await db.query(
+      `
+      SELECT
+        p.id AS "pickerId",
+
+        COALESCE(
+          u.full_name,
+          'Sin nombre'
+        ) AS "pickerName",
+
+        COUNT(*)::int AS "total"
+
+      ${joins}
+
+      WHERE pa.state = 'active'
+        AND sp.picking_type = 'outgoing'
+        AND sp.state NOT IN ('done', 'cancel')
+
+      GROUP BY
+        p.id,
+        u.full_name
+
+      ORDER BY
+        "total" DESC,
+        "pickerName" ASC,
+        "pickerId" ASC
+      `
+    );
+
+    const pickers = summaryResult.rows;
+
+    const totalAssigned = pickers.reduce(
+      (sum, picker) => sum + picker.total,
+      0
+    );
+
+    return res.json({
+      success: true,
+      data: {
+        orders: ordersResult.rows,
+
+        pagination: {
+          page,
+          limit,
+          total,
+          totalPages,
+        },
+
+        summary: {
+          totalAssigned,
+          pickers,
+        },
+      },
+    });
+  } catch (error) {
+    console.error(
+      "Error en getAssignedOrdersMonitor:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "No se pudieron cargar los pedidos asignados",
+    });
+  }
+}
+
+
+
+
+// Quitar la asignación activa de un picking sin borrar el historial.
+export async function unassignPicking(req, res) {
+  let client;
+  let transactionStarted = false;
+
+  try {
+    const pickingId = Number(req.body?.pickingId);
+
+    if (!Number.isSafeInteger(pickingId) || pickingId <= 0) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_PICKING_ID",
+        title: "Picking inválido",
+        message: "El picking seleccionado no es válido.",
+      });
+    }
+
+    client = await db.connect();
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    // Bloquea el pedido mientras se modifica su asignación.
+    const pickingResult = await client.query(
+      `
+        SELECT id, name, state
+        FROM stock_picking
+        WHERE id = $1
+        FOR UPDATE
+      `,
+      [pickingId]
+    );
+
+    if (pickingResult.rowCount === 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+
+      return res.status(404).json({
+        success: false,
+        code: "PICKING_NOT_FOUND",
+        title: "Picking no encontrado",
+        message: `No existe un picking con id ${pickingId}.`,
+      });
+    }
+
+    const picking = pickingResult.rows[0];
+
+    // Conserva las asignaciones anteriores completed e inactive.
+    const updateResult = await client.query(
+      `
+        UPDATE picking_assignments
+        SET state = 'inactive',
+            completed_datetime = NULL
+        WHERE stock_picking_id = $1
+          AND state = 'active'
+        RETURNING id, picker_id
+      `,
+      [pickingId]
+    );
+
+    if (updateResult.rowCount === 0) {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+
+      return res.status(404).json({
+        success: false,
+        code: "PICKING_ASSIGNMENT_NOT_FOUND",
+        title: "Pedido no asignado",
+        message: `El picking ${picking.name} no tiene una asignación activa.`,
+      });
+    }
+
+    await client.query(
+      `
+        UPDATE stock_picking
+        SET user_id = NULL
+        WHERE id = $1
+      `,
+      [pickingId]
+    );
+
+    await client.query("COMMIT");
+    transactionStarted = false;
+
+    return res.status(200).json({
+      success: true,
+      code: "PICKING_UNASSIGNED",
+      title: "Pedido desasignado",
+      message: `El picking ${picking.name} fue desasignado correctamente.`,
+      picking: {
+        id: picking.id,
+        name: picking.name,
+      },
+      deactivatedAssignments: updateResult.rowCount,
+
+      // Compatibilidad con clientes que todavía leen esta propiedad.
+      deletedAssignments: updateResult.rowCount,
+    });
+  } catch (error) {
+    console.error("ERROR UNASSIGN PICKING:", error);
+
+    if (client && transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("Error haciendo rollback:", rollbackError);
+      }
+    }
+
+    return res.status(500).json({
+      success: false,
+      code: "UNASSIGN_PICKING_ERROR",
+      title: "Error desasignando pedido",
+      message: "Ocurrió un error desasignando el pedido.",
+    });
+  } finally {
+    client?.release();
+  }
+}
 
 
 
@@ -5593,37 +5619,23 @@ export async function cancelPicking(req, res) {
 
 
 
-// Obtiene todos los picking de despacho y sus asignaciones
+// Obtiene los pickings de despacho y su asignación activa, si existe.
 export async function getPickings(req, res) {
   try {
-
-    console.log("🟥 Endpoint GET /picking/active-orders [getPickings()] iniciado");
-
-    /* =========================
-       1️⃣ QUERY PARAMS
-    ========================= */
+    console.log(
+      "🟥 Endpoint GET /picking/active-orders [getPickings()] iniciado"
+    );
 
     const page = Number(req.query.page) || 1;
     const limit = Number(req.query.limit) || 10;
     const offset = (page - 1) * limit;
 
-    // Frontend manda:
-    // search=1256,1300,1450
-
     const searchValues = req.query.search
       ? String(req.query.search)
-        .split(",")
-        .map(value => value.trim())
-        .filter(Boolean)
+          .split(",")
+          .map((value) => value.trim())
+          .filter(Boolean)
       : [];
-
-    console.log("🔎 Search recibido:", req.query.search);
-    console.log("🔎 Search convertido a array:", searchValues);
-
-
-    /* =========================
-       2️⃣ WHERE DINÁMICO
-    ========================= */
 
     let whereClause = `
       WHERE state NOT IN ('done', 'cancel')
@@ -5632,57 +5644,35 @@ export async function getPickings(req, res) {
 
     const queryParams = [];
 
-    /*
-      Si hay valores de búsqueda:
-
-      ["1256", "1300"]
-
-      buscamos cualquier picking cuyo
-      order_name contenga 1256 O 1300
-    */
-
     if (searchValues.length > 0) {
-
       queryParams.push(searchValues);
 
       whereClause += `
-    AND EXISTS (
-      SELECT 1
-      FROM unnest($1::text[]) AS search_value
-      WHERE
-        COALESCE(stock_picking.order_name, '') ILIKE '%' || search_value || '%'
-        OR
-        COALESCE(stock_picking.erp_cliente, '') ILIKE '%' || search_value || '%'
-    )
-  `;
+        AND EXISTS (
+          SELECT 1
+          FROM unnest($1::text[]) AS search_value
+          WHERE
+            COALESCE(stock_picking.order_name, '')
+              ILIKE '%' || search_value || '%'
+            OR
+            COALESCE(stock_picking.erp_cliente, '')
+              ILIKE '%' || search_value || '%'
+        )
+      `;
     }
-
-
-    /* =========================
-       3️⃣ TOTAL REGISTROS
-    ========================= */
 
     const totalResult = await db.query(
       `
-        SELECT COUNT(*) AS total
-        FROM stock_picking
-        ${whereClause}
+      SELECT COUNT(*) AS total
+      FROM stock_picking
+      ${whereClause}
       `,
       queryParams
     );
 
-    const total = Number(
-      totalResult.rows[0].total
-    );
-
-
-    /* =========================
-       4️⃣ OBTENER PICKINGS
-    ========================= */
+    const total = Number(totalResult.rows[0].total);
 
     const pickingParams = [...queryParams];
-
-    // Los índices dependen de si existe búsqueda o no
     const limitIndex = pickingParams.length + 1;
 
     pickingParams.push(limit);
@@ -5691,33 +5681,24 @@ export async function getPickings(req, res) {
 
     pickingParams.push(offset);
 
-
     const pickingResult = await db.query(
       `
-        SELECT
-          id,
-          name,
-          user_id,
-          erp_cliente,
-          order_name
-        FROM stock_picking
-
-        ${whereClause}
-
-        ORDER BY id DESC
-
-        LIMIT $${limitIndex}
-        OFFSET $${offsetIndex}
+      SELECT
+        id,
+        name,
+        user_id,
+        erp_cliente,
+        order_name
+      FROM stock_picking
+      ${whereClause}
+      ORDER BY id DESC
+      LIMIT $${limitIndex}
+      OFFSET $${offsetIndex}
       `,
       pickingParams
     );
 
     const pickings = pickingResult.rows;
-
-
-    /* =========================
-       5️⃣ SIN RESULTADOS
-    ========================= */
 
     if (pickings.length === 0) {
       return res.json({
@@ -5726,194 +5707,110 @@ export async function getPickings(req, res) {
         total,
         page,
         limit,
-        search: searchValues
+        search: searchValues,
       });
     }
 
+    const pickingIds = pickings.map((picking) => picking.id);
 
-    /* =========================
-       6️⃣ IDS
-    ========================= */
-
-    const pickingIds = pickings.map(
-      p => p.id
-    );
-
-
-    /* =========================
-       7️⃣ PICKING ASSIGNMENTS
-    ========================= */
-
+    // Solo la asignación vigente de cada picking.
     const assignmentResult = await db.query(
       `
-        SELECT
-          stock_picking_id,
-          picker_id
-        FROM picking_assignments
-        WHERE stock_picking_id = ANY($1)
+      SELECT
+        stock_picking_id,
+        picker_id
+      FROM picking_assignments
+      WHERE stock_picking_id = ANY($1::bigint[])
+        AND state = 'active'
       `,
       [pickingIds]
     );
 
-
     const assignmentMap = new Map();
 
-
-    assignmentResult.rows.forEach(row => {
-
+    for (const row of assignmentResult.rows) {
       assignmentMap.set(
         Number(row.stock_picking_id),
         Number(row.picker_id)
       );
-
-    });
-
-
-    /* =========================
-       8️⃣ PICKERS
-    ========================= */
+    }
 
     const pickerIds = [
       ...new Set(
-        assignmentResult.rows.map(
-          r => r.picker_id
+        assignmentResult.rows.map((row) =>
+          Number(row.picker_id)
         )
-      )
+      ),
     ];
 
-
-    let pickerMap = new Map();
-
+    const pickerMap = new Map();
 
     if (pickerIds.length > 0) {
-
       const pickerResult = await db.query(
         `
-          SELECT
-            id,
-            user_id,
-            active,
-            active_today
-          FROM pickers
-          WHERE id = ANY($1)
+        SELECT
+          id,
+          user_id,
+          active,
+          active_today
+        FROM pickers
+        WHERE id = ANY($1::int[])
         `,
         [pickerIds]
       );
 
-
-      pickerResult.rows.forEach(row => {
-
-        pickerMap.set(
-          row.id,
-          row
-        );
-
-      });
+      for (const picker of pickerResult.rows) {
+        pickerMap.set(picker.id, picker);
+      }
     }
-
-
-    /* =========================
-       9️⃣ USERS
-    ========================= */
 
     const userIds = [
       ...new Set(
-        Array.from(
-          pickerMap.values()
-        ).map(
-          p => p.user_id
+        Array.from(pickerMap.values()).map(
+          (picker) => picker.user_id
         )
-      )
+      ),
     ];
 
-
-    let userMap = new Map();
-
+    const userMap = new Map();
 
     if (userIds.length > 0) {
-
       const userResult = await db.query(
         `
-          SELECT
-            id,
-            full_name
-          FROM users
-          WHERE id = ANY($1)
+        SELECT id, full_name
+        FROM users
+        WHERE id = ANY($1::int[])
         `,
         [userIds]
       );
 
-
-      userResult.rows.forEach(row => {
-
-        userMap.set(
-          row.id,
-          row.full_name
-        );
-
-      });
+      for (const user of userResult.rows) {
+        userMap.set(user.id, user.full_name);
+      }
     }
 
-
-    /* =========================
-       🔟 ENRIQUECER DATA
-    ========================= */
-
-    const result = pickings.map(p => {
-
+    const result = pickings.map((picking) => {
       const pickerId =
-        assignmentMap.get(
-          Number(p.id)
-        ) || null;
-
+        assignmentMap.get(Number(picking.id)) ?? null;
 
       const picker =
-        pickerMap.get(
-          pickerId
-        );
-
-
-      let pickerActive = false;
-      let pickerName = null;
-
-
-      if (picker) {
-
-        pickerActive =
-          picker.active &&
-          picker.active_today;
-
-        pickerName =
-          userMap.get(
-            picker.user_id
-          ) || null;
-      }
-
+        pickerId !== null
+          ? pickerMap.get(pickerId)
+          : undefined;
 
       return {
-        id: p.id,
-
-        name: p.order_name,
-
-        erp_cliente:
-          p.erp_cliente,
-
-        picker_id:
-          pickerId,
-
-        picker_active:
-          pickerActive,
-
-        picker_name:
-          pickerName
+        id: picking.id,
+        name: picking.order_name,
+        erp_cliente: picking.erp_cliente,
+        picker_id: pickerId,
+        picker_active: Boolean(
+          picker?.active && picker?.active_today
+        ),
+        picker_name: picker
+          ? userMap.get(picker.user_id) ?? null
+          : null,
       };
-
     });
-
-
-    /* =========================
-       LOG
-    ========================= */
 
     console.log(
       `🟨 Pickings: ${pickings.length}
@@ -5922,20 +5819,10 @@ export async function getPickings(req, res) {
        | Limit: ${limit}
        | Offset: ${offset}
        | Search: ${JSON.stringify(searchValues)}
-       | Assignments: ${assignmentMap.size}
+       | Assignments activas: ${assignmentMap.size}
        | Pickers: ${pickerMap.size}
        | Users: ${userMap.size}`
     );
-
-
-    console.log(
-      "🟩 Endpoint GET /picking/active-orders [getPickings()] terminado"
-    );
-
-
-    /* =========================
-       1️⃣1️⃣ RESPUESTA
-    ========================= */
 
     return res.json({
       success: true,
@@ -5943,25 +5830,17 @@ export async function getPickings(req, res) {
       total,
       page,
       limit,
-      search: searchValues
+      search: searchValues,
     });
-
-
   } catch (error) {
-
-    console.error(
-      "❌ ERROR GET PICKINGS:",
-      error
-    );
-
+    console.error("❌ ERROR GET PICKINGS:", error);
 
     return res.status(500).json({
       success: false,
-      message: "ERROR_FETCHING_PICKINGS"
+      message: "ERROR_FETCHING_PICKINGS",
     });
   }
 }
-
 
 
 export async function updatePickerActiveToday(req, res) {

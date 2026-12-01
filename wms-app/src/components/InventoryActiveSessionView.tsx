@@ -1,9 +1,14 @@
+
 import { useState } from "react";
+import type { Dispatch, SetStateAction } from "react";
+
 import apiClient from "../services/apiClient";
 import { useModal } from "../context/ModalContext";
+import { useAuth } from "../context/AuthProvider.tsx";
+
 import type {
   AdjustmentMode,
-  InventorySession
+  InventorySession,
 } from "./InventorySession.tsx";
 
 import ConfirmationModal from "../components/ConfirmationModal";
@@ -18,395 +23,311 @@ import {
   Play,
   RotateCcw,
   CheckCircle2,
-  Layers3
+  Layers3,
 } from "lucide-react";
 
 import "../styles/InventoryMonitorOptions.css";
 
 
+// =====================================================
+// TYPES
+// =====================================================
+
 type Props = {
+  adjustmentMode: AdjustmentMode;
 
-  adjustmentMode:
-    AdjustmentMode;
-
-  session:
-    InventorySession;
+  session: InventorySession;
 
   setHasActiveSession:
-    React.Dispatch<
-      React.SetStateAction<boolean>
-    >;
+    Dispatch<SetStateAction<boolean>>;
 
   setSession:
-    React.Dispatch<
-      React.SetStateAction<
-        InventorySession | null
-      >
-    >;
-
+    Dispatch<SetStateAction<InventorySession | null>>;
 };
 
+
+// =====================================================
+// COMPONENTE PRINCIPAL
+// =====================================================
 
 export default function InventoryActiveSessionView({
   adjustmentMode,
   session,
   setHasActiveSession,
-  setSession
+  setSession,
 }: Props) {
 
+  const { openModal } = useModal();
 
-  const { openModal } =
-    useModal();
-
+  const { can } = useAuth();
 
   const [
     showCancelConfirmation,
-    setShowCancelConfirmation
+    setShowCancelConfirmation,
   ] = useState(false);
 
 
-  /* ========================================================
-     INICIAR / COMPLETAR / REANUDAR
-  ======================================================== */
+  // ===================================================
+  // PERMISO PARA CANCELAR SESIÓN
+  // ===================================================
 
-  const handleStartOrComplete =
-    async () => {
+  // Solamente true permite cancelar.
+  // False o permiso inexistente = bloqueado.
 
-      try {
-
-        let endpoint = "";
-
-
-        // DRAFT → INICIAR
-
-        if (
-          session.status ===
-          "draft"
-        ) {
-
-          endpoint =
-            "/inventory/session/start";
-
-        }
+  const canCancelSession = can(
+    "inventory.cancel_session"
+  );
 
 
-        // IN-PROGRESS → FINALIZAR
+  // ===================================================
+  // INICIAR / COMPLETAR / REANUDAR
+  // ===================================================
 
-        else if (
-          session.status ===
-          "in-progress"
-        ) {
+  const handleStartOrComplete = async () => {
 
-          endpoint =
-            "/inventory/session/complete";
+    try {
 
-        }
+      let endpoint = "";
 
+      if (session.status === "draft") {
+        endpoint = "/inventory/session/start";
+      }
 
-        // REVIEW → VOLVER A CONTAR
+      else if (session.status === "in-progress") {
+        endpoint = "/inventory/session/complete";
+      }
 
-        else if (
-          session.status ===
-          "review"
-        ) {
+      else if (session.status === "review") {
+        endpoint = "/inventory/session/resume";
+      }
 
-          endpoint =
-            "/inventory/session/resume";
-
-        }
-
-
-        else {
-
-          openModal({
-            title:
-              "Estado no válido",
-
-            message:
-              `No se puede procesar una sesión con estado ${session.status}.`,
-          });
-
-
-          return;
-
-        }
-
-
-        const response =
-          await apiClient.post(
-            endpoint,
-            {
-              id:
-                session.id
-            }
-          );
-
-
-        const data =
-          response.data;
-
-
-        if (
-          !data.success
-        ) {
-
-          openModal({
-            title:
-              data.title ||
-              "Error",
-
-            message:
-              data.message ||
-              "No se pudo procesar la sesión de inventario.",
-          });
-
-
-          return;
-
-        }
-
-
-        setHasActiveSession(
-          data.hasActiveSession
-        );
-
-
-        setSession(
-          data.session
-        );
-
-
-      } catch (error) {
-
-        console.error(
-          "❌ Error procesando sesión:",
-          error
-        );
-
+      else {
 
         openModal({
-          title:
-            "Error de sesión",
+          title: "Estado no válido",
 
           message:
+            `No se puede procesar una sesión con estado ${session.status}.`,
+        });
+
+        return;
+      }
+
+
+      const response = await apiClient.post(
+        endpoint,
+        {
+          id: session.id,
+        }
+      );
+
+      const data = response.data;
+
+
+      if (!data.success) {
+
+        openModal({
+          title: data.title || "Error",
+
+          message:
+            data.message ||
             "No se pudo procesar la sesión de inventario.",
         });
 
+        return;
       }
 
-    };
+
+      setHasActiveSession(data.hasActiveSession);
+
+      setSession(data.session);
+
+    } catch (error) {
+
+      console.error(
+        "❌ Error procesando sesión:",
+        error
+      );
+
+      openModal({
+        title: "Error de sesión",
+
+        message:
+          "No se pudo procesar la sesión de inventario.",
+      });
+    }
+  };
 
 
-  /* ========================================================
-     CANCELAR SESIÓN
-  ======================================================== */
+  // ===================================================
+  // CANCELAR SESIÓN - CONTROL DE PERMISOS
+  // ===================================================
 
-  const handleCancelSession =
-    async () => {
+  const handleCancelSession = async () => {
 
-      try {
+    // Segunda validación antes de llamar al backend.
 
-        const response =
-          await apiClient.post(
-            "/inventory/session/cancel",
-            {
-              id:
-                session.id
-            }
-          );
+    if (!canCancelSession) {
 
+      openModal({
+        title: "Acceso denegado",
 
-        const data =
-          response.data;
+        message:
+          "No tiene permiso para cancelar sesiones de inventario.",
+      });
+
+      return;
+    }
 
 
-        if (
-          !data.success
-        ) {
+    try {
 
-          openModal({
-            title:
-              data.title,
-
-            message:
-              data.message,
-          });
-
-
-          return;
-
+      const response = await apiClient.post(
+        "/inventory/session/cancel",
+        {
+          id: session.id,
         }
+      );
+
+      const data = response.data;
 
 
-        setHasActiveSession(
-          false
-        );
-
-
-        setSession(
-          null
-        );
-
-
-      } catch (error) {
-
-        console.error(
-          "❌ Error cancelando sesión:",
-          error
-        );
-
+      if (!data.success) {
 
         openModal({
           title:
-            "Error cancelando sesión",
+            data.title ||
+            "No se pudo cancelar",
 
           message:
+            data.message ||
             "No se pudo cancelar la sesión de inventario.",
         });
 
+        return;
       }
 
-    };
+
+      setHasActiveSession(false);
+
+      setSession(null);
+
+    } catch (error) {
+
+      console.error(
+        "❌ Error cancelando sesión:",
+        error
+      );
+
+      openModal({
+        title: "Error cancelando sesión",
+
+        message:
+          "No se pudo cancelar la sesión de inventario.",
+      });
+    }
+  };
 
 
-  /* ========================================================
-     FINALIZAR SESIÓN
-  ======================================================== */
+  // ===================================================
+  // FINALIZAR SESIÓN
+  // ===================================================
 
-  const handleFinalizeSession =
-    async () => {
+  const handleFinalizeSession = async () => {
 
-      try {
+    try {
 
-        console.log(
-          "🟩 FINALIZANDO SESIÓN:",
-          session.id
-        );
-
-
-        const response =
-          await apiClient.post(
-            "/inventory/session/finalize",
-            {
-              id:
-                session.id
-            }
-          );
+      console.log(
+        "🟩 FINALIZANDO SESIÓN:",
+        session.id
+      );
 
 
-        const data =
-          response.data;
-
-
-        console.log(
-          "📦 RESPUESTA FINALIZE:",
-          data
-        );
-
-
-        if (
-          !data.success
-        ) {
-
-          openModal({
-
-            title:
-              data.title ||
-              "No se pudo finalizar",
-
-            message:
-              data.message ||
-              "No se pudo finalizar la sesión de inventario."
-
-          });
-
-
-          return;
-
+      const response = await apiClient.post(
+        "/inventory/session/finalize",
+        {
+          id: session.id,
         }
+      );
+
+      const data = response.data;
 
 
-        // ======================================================
-        // YA NO EXISTE SESIÓN ACTIVA
-        // ======================================================
-
-        setHasActiveSession(
-          false
-        );
+      console.log(
+        "📦 RESPUESTA FINALIZE:",
+        data
+      );
 
 
-        setSession(
-          null
-        );
-
-
-        // ======================================================
-        // MENSAJE
-        // ======================================================
-
-       
-openModal({
-  title:
-    data.title ||
-    "✅ INVENTARIO FINALIZADO",
-
-  message:
-    data.message ||
-    "La sesión de inventario fue finalizada correctamente.",
-
-  buttonText: "Entendido",
-  titleColor: "green"
-});
-
-
-
-      } catch (error) {
-
-        console.error(
-          "❌ ERROR FINALIZANDO SESIÓN:",
-          error
-        );
-
+      if (!data.success) {
 
         openModal({
-
           title:
-            "Error finalizando inventario",
+            data.title ||
+            "No se pudo finalizar",
 
           message:
-            "No se pudo finalizar la sesión de inventario."
-
+            data.message ||
+            "No se pudo finalizar la sesión de inventario.",
         });
 
+        return;
       }
 
-    };
+
+      setHasActiveSession(false);
+
+      setSession(null);
 
 
-  /* ========================================================
-     RENDER
-  ======================================================== */
+      openModal({
+        title:
+          data.title ||
+          "✅ INVENTARIO FINALIZADO",
+
+        message:
+          data.message ||
+          "La sesión de inventario fue finalizada correctamente.",
+
+        buttonText: "Entendido",
+
+        titleColor: "green",
+      });
+
+    } catch (error) {
+
+      console.error(
+        "❌ ERROR FINALIZANDO SESIÓN:",
+        error
+      );
+
+      openModal({
+        title: "Error finalizando inventario",
+
+        message:
+          "No se pudo finalizar la sesión de inventario.",
+      });
+    }
+  };
+
+
+  // ===================================================
+  // RENDER
+  // ===================================================
 
   return (
 
     <div className="inventory-monitor-container-option">
 
-
-      {/* =====================================================
+      {/* ==============================================
           PAGE HEADER
-      ===================================================== */}
+      ============================================== */}
 
       <div className="inventory-monitor-session-up">
 
         <div className="inventory-session-page-icon">
-
-          <Boxes
-            size={29}
-            strokeWidth={2}
-          />
-
+          <Boxes size={29} strokeWidth={2} />
         </div>
-
 
         <div className="inventory-session-page-heading">
 
@@ -414,11 +335,9 @@ openModal({
             INVENTARIO
           </span>
 
-
           <div className="inventory-session-title">
             Estado de la Sesión
           </div>
-
 
           <div className="inventory-session-subtitle">
             Información general del inventario
@@ -429,30 +348,19 @@ openModal({
       </div>
 
 
-      {/* =====================================================
+      {/* ==============================================
           SESSION CARD
-      ===================================================== */}
+      ============================================== */}
 
       <div className="inventory-monitor-session-middle">
-
-
-        {/* CARD TITLE */}
 
         <div className="inventory-session-card-header">
 
           <div className="inventory-session-card-header-icon">
-
-            <Layers3
-              size={23}
-              strokeWidth={2}
-            />
-
+            <Layers3 size={23} strokeWidth={2} />
           </div>
 
-
-          <span>
-            Sesión Activa
-          </span>
+          <span>Sesión Activa</span>
 
         </div>
 
@@ -463,7 +371,6 @@ openModal({
 
           <span className="inventory-session-code-line" />
 
-
           <div className="inventory-session-code">
             {session.code}
           </div>
@@ -471,26 +378,19 @@ openModal({
         </div>
 
 
-        {/* =================================================
+        {/* ==============================================
             INFORMATION GRID
-        ================================================= */}
+        ============================================== */}
 
         <div className="inventory-session-info-grid">
-
 
           {/* STATUS */}
 
           <div className="inventory-session-info-card">
 
             <div className="inventory-session-info-icon">
-
-              <Tag
-                size={21}
-                strokeWidth={2}
-              />
-
+              <Tag size={21} strokeWidth={2} />
             </div>
-
 
             <div className="inventory-session-info-content">
 
@@ -498,29 +398,16 @@ openModal({
                 Estado
               </div>
 
-
               <div
-                className={`
-                  inventory-session-status
-
-                  ${
-                    session.status ===
-                    "draft"
-
-                      ? "draft"
-
-                      : session.status ===
-                        "review"
-
-                        ? "review"
-
-                        : "in-progress"
-                  }
-                `}
+                className={`inventory-session-status ${
+                  session.status === "draft"
+                    ? "draft"
+                    : session.status === "review"
+                      ? "review"
+                      : "in-progress"
+                }`}
               >
-
                 {session.status}
-
               </div>
 
             </div>
@@ -533,21 +420,14 @@ openModal({
           <div className="inventory-session-info-card">
 
             <div className="inventory-session-info-icon">
-
-              <SlidersHorizontal
-                size={21}
-                strokeWidth={2}
-              />
-
+              <SlidersHorizontal size={21} strokeWidth={2} />
             </div>
-
 
             <div className="inventory-session-info-content">
 
               <div className="inventory-session-label">
                 Modo
               </div>
-
 
               <div className="inventory-session-info-value">
                 {adjustmentMode}
@@ -563,14 +443,8 @@ openModal({
           <div className="inventory-session-info-card">
 
             <div className="inventory-session-info-icon">
-
-              <UserRound
-                size={21}
-                strokeWidth={2}
-              />
-
+              <UserRound size={21} strokeWidth={2} />
             </div>
-
 
             <div className="inventory-session-info-content">
 
@@ -578,15 +452,8 @@ openModal({
                 Creado por
               </div>
 
-
               <div className="inventory-session-info-value">
-
-                {
-                  session.full_name ||
-                  session.name ||
-                  "N/A"
-                }
-
+                {session.full_name || session.name || "N/A"}
               </div>
 
             </div>
@@ -599,14 +466,8 @@ openModal({
           <div className="inventory-session-info-card">
 
             <div className="inventory-session-info-icon">
-
-              <CalendarDays
-                size={21}
-                strokeWidth={2}
-              />
-
+              <CalendarDays size={21} strokeWidth={2} />
             </div>
-
 
             <div className="inventory-session-info-content">
 
@@ -614,19 +475,8 @@ openModal({
                 Fecha de inicio
               </div>
 
-
-              <div
-                className="
-                  inventory-session-info-value
-                  inventory-session-date
-                "
-              >
-
-                {
-                  session.start_date ||
-                  "No iniciada"
-                }
-
+              <div className="inventory-session-info-value inventory-session-date">
+                {session.start_date || "No iniciada"}
               </div>
 
             </div>
@@ -636,31 +486,57 @@ openModal({
         </div>
 
 
-        {/* =================================================
+        {/* ==============================================
             ACTIONS
-        ================================================= */}
+        ============================================== */}
 
         <div className="inventory-monitor-session-down">
 
 
-          {/* CANCEL */}
+          {/* ==========================================
+              CANCELAR SESIÓN
+              PERMISO: inventory.cancel_session
+          ========================================== */}
 
           <button
+
             type="button"
 
             className="inventory-session-close-btn"
 
-            onClick={() =>
-              setShowCancelConfirmation(
-                true
-              )
+            disabled={!canCancelSession}
+
+            aria-disabled={!canCancelSession}
+
+            title={
+              canCancelSession
+                ? "Cancelar sesión de inventario"
+                : "No tiene permiso para cancelar sesiones de inventario."
             }
+
+            style={
+              !canCancelSession
+                ? {
+                    backgroundColor: "#E5E7EB",
+                    color: "#9CA3AF",
+                    cursor: "not-allowed",
+                    opacity: 0.65,
+                    boxShadow: "none",
+                  }
+                : undefined
+            }
+
+            onClick={() => {
+
+              if (!canCancelSession) return;
+
+              setShowCancelConfirmation(true);
+
+            }}
+
           >
 
-            <Trash2
-              size={18}
-              strokeWidth={2}
-            />
+            <Trash2 size={18} strokeWidth={2} />
 
             <span>
               Cancelar Sesión
@@ -669,91 +545,64 @@ openModal({
           </button>
 
 
-          {/* MAIN ACTION */}
+          {/* ==========================================
+              MAIN ACTION
+          ========================================== */}
 
           <button
+
             type="button"
 
             className="inventory-session-action-btn"
 
-            onClick={
-              handleStartOrComplete
-            }
+            onClick={handleStartOrComplete}
+
           >
 
-            {
-              session.status ===
-              "review"
+            {session.status === "review" ? (
 
-                ? (
-                  <RotateCcw
-                    size={18}
-                    strokeWidth={2}
-                  />
-                )
+              <RotateCcw size={18} strokeWidth={2} />
 
-                : (
-                  <Play
-                    size={18}
-                    strokeWidth={2}
-                  />
-                )
-            }
+            ) : (
+
+              <Play size={18} strokeWidth={2} />
+
+            )}
 
 
             <span>
 
-              {
-                session.status ===
-                "draft"
-
-                  ? "Iniciar Sesión"
-
-                  : session.status ===
-                    "in-progress"
-
-                    ? "Revisar Sesión"
-
-                    : session.status ===
-                      "review"
-
-                      ? "Reanudar Conteo"
-
-                      : "Procesar Sesión"
-              }
+              {session.status === "draft"
+                ? "Iniciar Sesión"
+                : session.status === "in-progress"
+                  ? "Revisar Sesión"
+                  : session.status === "review"
+                    ? "Reanudar Conteo"
+                    : "Procesar Sesión"}
 
             </span>
 
           </button>
 
 
-          {/* FINALIZE */}
+          {/* ==========================================
+              FINALIZE SESSION
+          ========================================== */}
 
-          {
-            session.status ===
-              "review" &&
-
-            session
-              .has_completed_adjustment ===
-              true && (
+          {session.status === "review" &&
+            session.has_completed_adjustment === true && (
 
               <button
+
                 type="button"
 
-                className="
-                  inventory-session-action-btn
-                  green
-                "
+                className="inventory-session-action-btn green"
 
-                onClick={
-                  handleFinalizeSession
-                }
+                onClick={handleFinalizeSession}
+
               >
 
-                <CheckCircle2
-                  size={18}
-                  strokeWidth={2}
-                />
+                <CheckCircle2 size={18} strokeWidth={2} />
 
                 <span>
                   Finalizar la Sesión
@@ -761,54 +610,42 @@ openModal({
 
               </button>
 
-            )
-          }
+            )}
 
         </div>
 
       </div>
 
 
-      {/* =====================================================
-          CONFIRMATION
-      ===================================================== */}
+      {/* ==============================================
+          CONFIRMATION MODAL
+      ============================================== */}
 
       <ConfirmationModal
 
         isOpen={
-          showCancelConfirmation
+          showCancelConfirmation && canCancelSession
         }
 
-        title=
-          "Cancelar sesión de inventario"
+        title="Cancelar sesión de inventario"
 
-        message=
-          "¿Está seguro de que desea cancelar esta sesión de inventario? Esta acción cancelará la sesión actual."
+        message="¿Está seguro de que desea cancelar esta sesión de inventario? Esta acción cancelará la sesión actual."
 
-        confirmText=
-          "Sí, cancelar sesión"
+        confirmText="Sí, cancelar sesión"
 
-        cancelText=
-          "No, volver"
+        cancelText="No, volver"
 
         onClose={() =>
-          setShowCancelConfirmation(
-            false
-          )
+          setShowCancelConfirmation(false)
         }
 
-        onConfirm={
-          async () => {
+        onConfirm={async () => {
 
-            await handleCancelSession();
+          await handleCancelSession();
 
+          setShowCancelConfirmation(false);
 
-            setShowCancelConfirmation(
-              false
-            );
-
-          }
-        }
+        }}
 
       />
 

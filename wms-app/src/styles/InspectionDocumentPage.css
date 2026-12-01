@@ -2573,3 +2573,92 @@
     }
 
 }
+
+
+@media (max-width: 768px) {
+  .inspection-document-table
+  .inspection-document-table-row.inspection-document-row-partial {
+    background: #fff7d6 !important;
+    border: 1px solid #fcd34d !important;
+    border-left: 4px solid #f59e0b !important;
+    border-radius: 10px;
+  }
+
+  .inspection-document-table
+  .inspection-document-table-row.inspection-document-row-partial > td,
+  .inspection-document-table
+  .inspection-document-table-row.inspection-document-row-partial > td::before {
+    background: #fff7d6 !important;
+    color: #92400e;
+  }
+}
+
+/* Espacio para que el botón no cubra la última fila */
+.inspection-document-page.return-document-page {
+  padding-bottom: calc(110px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Escritorio: abajo a la derecha */
+.return-document-bottom-action {
+  position: fixed;
+  right: 24px;
+  bottom: calc(24px + env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  width: min(360px, calc(100vw - 48px));
+}
+
+.return-document-bottom-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+
+  width: 100%;
+  min-height: 58px;
+  padding: 14px 24px;
+
+  border: 1px solid #eab308;
+  border-radius: 999px;
+  background: #facc15;
+  color: #27220b;
+
+  font: inherit;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.2;
+
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgb(62 45 0 / 16%);
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.return-document-bottom-button:hover {
+  background: #fde047;
+  transform: translateY(-2px);
+}
+
+.return-document-bottom-button:focus-visible {
+  outline: 3px solid #854d0e;
+  outline-offset: 3px;
+}
+
+.return-document-bottom-button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Móvil: centrado y casi a todo el ancho */
+@media (max-width: 700px) {
+  .return-document-bottom-action {
+    left: 50%;
+    right: auto;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    width: min(480px, calc(100vw - 32px));
+    transform: translateX(-50%);
+  }
+
+  .return-document-bottom-button {
+    min-height: 56px;
+    font-size: 15px;
+  }
+}

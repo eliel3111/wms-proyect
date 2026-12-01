@@ -1,0 +1,802 @@
+
+/* =====================================================
+   SEÑOR VINO / GARLAS CONTROL WMS
+   SETTINGS SIDEBAR - RESPONSIVE TYPOGRAPHY
+===================================================== */
+
+/* GOOGLE FONT */
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+
+/* =====================================================
+   VARIABLES GENERALES
+===================================================== */
+
+:root {
+
+    /* HEADER */
+    --sv-header-height: 52px;
+
+    /* SIDEBAR */
+    --sv-settings-sidebar-width: 284px;
+
+    /* COLORS */
+    --sv-sidebar-bg: #333333;
+    --sv-sidebar-bg-deep: #333333;
+    --sv-sidebar-text: #F8FAFC;
+    --sv-sidebar-muted: #BFC6D0;
+    --sv-sidebar-blue: #2475D4;
+
+    /* TYPOGRAPHY */
+    --sv-settings-font:
+        "Inter",
+        -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        Arial,
+        sans-serif;
+
+    /* FLUID FONT SIZES */
+    --sv-font-heading:
+        clamp(16px, calc(14px + 0.26vw), 20px);
+
+    --sv-font-nav:
+        clamp(13px, calc(12px + 0.22vw), 16px);
+
+    --sv-font-submenu:
+        clamp(12.5px, calc(11.5px + 0.18vw), 15px);
+
+    --sv-font-footer:
+        clamp(11px, calc(10px + 0.12vw), 13px);
+
+    /* ICON SIZES */
+    --sv-icon-nav:
+        clamp(18px, 1.2vw, 22px);
+
+    --sv-icon-submenu:
+        clamp(14px, 0.9vw, 18px);
+
+    /* HEIGHTS */
+    --sv-nav-height: 49px;
+    --sv-submenu-height: 42px;
+
+}
+
+/* =====================================================
+   RESET LOCAL
+===================================================== */
+
+.sv-settings-sidebar,
+.sv-settings-sidebar * {
+    box-sizing: border-box;
+}
+
+.sv-settings-sidebar button {
+    font-family: var(--sv-settings-font);
+}
+
+/* =====================================================
+   MAIN SIDEBAR
+===================================================== */
+
+.sv-settings-sidebar {
+
+    position: fixed;
+
+    top: var(--sv-header-height);
+    bottom: 0;
+    left: 0;
+
+    z-index: 60;
+
+    width: var(--sv-settings-sidebar-width);
+
+    display: flex;
+    flex-direction: column;
+
+    padding: 20px 12px 12px;
+
+    background: var(--sv-sidebar-bg);
+    color: var(--sv-sidebar-text);
+
+    border-right: 1px solid rgba(255,255,255,.10);
+
+    box-shadow:
+        6px 0 22px rgba(13,25,45,.08);
+
+    overflow-y: auto;
+    overflow-x: hidden;
+
+    font-family: var(--sv-settings-font);
+
+    font-size: var(--sv-font-nav);
+    font-weight: 400;
+    line-height: 1.5;
+
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+
+    scrollbar-width: thin;
+    scrollbar-color: #777D87 transparent;
+
+}
+
+/* =====================================================
+   SIDEBAR HEADER
+===================================================== */
+
+.sv-settings-sidebar-heading {
+
+    display: flex;
+    align-items: center;
+
+    gap: 12px;
+
+    margin: 0 10px 15px;
+    padding: 5px 4px 17px;
+
+    border-bottom:
+        1px solid rgba(255,255,255,.18);
+
+    font-family: var(--sv-settings-font);
+
+    font-size: var(--sv-font-heading);
+    font-weight: 700;
+
+    line-height: 1.3;
+    letter-spacing: -0.3px;
+
+    color: #FFFFFF;
+
+}
+
+.sv-settings-sidebar-heading svg {
+
+    width: clamp(20px, 1.3vw, 24px);
+    height: clamp(20px, 1.3vw, 24px);
+
+    color: #E9EEF6;
+
+    flex-shrink: 0;
+
+}
+
+/* =====================================================
+   NAVIGATION
+===================================================== */
+
+.sv-settings-nav {
+    flex: 1;
+}
+
+.sv-settings-nav-list,
+.sv-settings-submenu-list {
+
+    list-style: none;
+
+    padding: 0;
+    margin: 0;
+
+}
+
+.sv-settings-nav-list {
+
+    display: flex;
+    flex-direction: column;
+
+    gap: 5px;
+
+}
+
+.sv-settings-nav-item {
+    min-width: 0;
+}
+
+/* =====================================================
+   NAV BUTTON
+===================================================== */
+
+.sv-settings-nav-button {
+
+    position: relative;
+
+    display: flex;
+    align-items: center;
+
+    gap: 13px;
+
+    width: 100%;
+    min-height: var(--sv-nav-height);
+
+    padding: 10px 13px;
+
+    border: 0;
+    border-radius: 9px;
+
+    background: transparent;
+    color: var(--sv-sidebar-text);
+
+    text-align: left;
+
+    font-family: var(--sv-settings-font);
+
+    font-size: var(--sv-font-nav);
+    font-weight: 500;
+
+    line-height: 1.4;
+    letter-spacing: -0.1px;
+
+    cursor: pointer;
+
+    transition:
+        background .25s ease,
+        color .25s ease;
+
+}
+
+/* HOVER */
+
+.sv-settings-nav-button:hover {
+    background: rgba(255,255,255,.10);
+}
+
+/* OPEN */
+
+.sv-settings-nav-button.is-open {
+    background: rgba(255,255,255,.10);
+}
+
+/* ACTIVE CHILD */
+
+.sv-settings-nav-button.has-active-child {
+    color: #FFFFFF;
+    font-weight: 600;
+}
+
+/* ICON */
+
+.sv-settings-nav-icon {
+
+    width: var(--sv-icon-nav);
+    height: var(--sv-icon-nav);
+
+    flex-shrink: 0;
+
+}
+
+/* LABEL */
+
+.sv-settings-nav-label {
+
+    flex: 1;
+    min-width: 0;
+
+    overflow-wrap: break-word;
+
+}
+
+/* CHEVRON */
+
+.sv-settings-nav-chevron {
+
+    width: 18px;
+    height: 18px;
+
+    flex-shrink: 0;
+
+    margin-left: auto;
+
+    opacity: .86;
+
+    transition:
+        transform .35s ease;
+
+}
+
+/* ROTATE ON OPEN */
+
+.sv-settings-nav-button[aria-expanded="true"]
+.sv-settings-nav-chevron {
+
+    transform: rotate(-180deg);
+
+}
+
+/* =====================================================
+   SUBMENU ANIMATION
+===================================================== */
+
+.sv-settings-submenu {
+
+    height: 0;
+    overflow: hidden;
+
+    transition:
+        height .38s cubic-bezier(.25,.8,.25,1);
+
+}
+
+.sv-settings-submenu-list {
+
+    display: flex;
+    flex-direction: column;
+
+    gap: 3px;
+
+    padding: 6px 0 10px 16px;
+
+}
+
+/* =====================================================
+   SUBMENU BUTTON
+===================================================== */
+
+.sv-settings-submenu-button {
+
+    display: flex;
+    align-items: center;
+
+    gap: 12px;
+
+    width: 100%;
+
+    min-height: var(--sv-submenu-height);
+
+    padding: 9px 12px 9px 18px;
+
+    border: none;
+
+    border-left: 3px solid transparent;
+    border-radius: 7px;
+
+    background: transparent;
+
+    color: var(--sv-sidebar-muted);
+
+    font-family: var(--sv-settings-font);
+
+    font-size: var(--sv-font-submenu);
+    font-weight: 400;
+
+    line-height: 1.4;
+    letter-spacing: -0.1px;
+
+    text-align: left;
+
+    cursor: pointer;
+
+    transition:
+        color .22s ease,
+        background .22s ease,
+        border-color .22s ease;
+
+}
+
+/* SUBMENU ICON */
+
+.sv-settings-submenu-button svg {
+
+    width: var(--sv-icon-submenu);
+    height: var(--sv-icon-submenu);
+
+    flex-shrink: 0;
+
+    opacity: .85;
+
+}
+
+/* SUBMENU HOVER */
+
+.sv-settings-submenu-button:hover {
+
+    color: #FFFFFF;
+
+    background: rgba(255,255,255,.08);
+
+}
+
+/* SUBMENU ACTIVE */
+
+.sv-settings-submenu-button.is-active {
+
+    color: #FFFFFF;
+
+    background: var(--sv-sidebar-blue);
+
+    border-left-color: #FFC72C;
+
+    font-weight: 600;
+
+}
+
+/* =====================================================
+   ACCESSIBILITY
+===================================================== */
+
+.sv-settings-nav-button:focus-visible,
+.sv-settings-submenu-button:focus-visible,
+.sv-settings-mobile-trigger:focus-visible {
+
+    outline: 2px solid #92C1FF;
+    outline-offset: 2px;
+
+}
+
+/* =====================================================
+   FOOTER
+===================================================== */
+
+.sv-settings-sidebar-footer {
+
+    display: flex;
+    align-items: center;
+
+    gap: 8px;
+
+    padding: 15px 16px 5px;
+
+    margin-top: auto;
+
+    border-top:
+        1px solid rgba(255,255,255,.14);
+
+    font-family: var(--sv-settings-font);
+
+    font-size: var(--sv-font-footer);
+    font-weight: 400;
+
+    line-height: 1.5;
+
+    color: #ADB5C1;
+
+}
+
+/* =====================================================
+   PAGE CONTENT
+===================================================== */
+
+.sv-settings-page-content {
+
+    margin-left:
+        var(--sv-settings-sidebar-width);
+
+    min-height:
+        calc(100vh - var(--sv-header-height));
+
+    padding: 28px 30px;
+
+    background: #F5F7FB;
+
+    font-family: var(--sv-settings-font);
+
+    -webkit-font-smoothing: antialiased;
+
+}
+
+.sv-settings-mobile-trigger,
+.sv-settings-backdrop {
+    display: none;
+}
+
+/* =====================================================
+   LARGE MONITORS
+   1920px AND ABOVE
+===================================================== */
+
+@media (min-width: 1920px) {
+
+    :root {
+
+        --sv-settings-sidebar-width: 320px;
+
+        --sv-font-heading: 20px;
+        --sv-font-nav: 16px;
+        --sv-font-submenu: 15px;
+        --sv-font-footer: 13px;
+
+        --sv-icon-nav: 22px;
+        --sv-icon-submenu: 18px;
+
+        --sv-nav-height: 56px;
+        --sv-submenu-height: 46px;
+
+    }
+
+    .sv-settings-sidebar {
+        padding: 26px 16px 16px;
+    }
+
+    .sv-settings-nav-list {
+        gap: 8px;
+    }
+
+    .sv-settings-nav-button {
+        gap: 16px;
+        padding: 12px 16px;
+    }
+
+    .sv-settings-submenu-button {
+        gap: 14px;
+    }
+
+    .sv-settings-page-content {
+        padding: 36px 40px;
+    }
+
+}
+
+/* =====================================================
+   DESKTOP COMPUTERS
+   1440px - 1919px
+===================================================== */
+
+@media (min-width: 1440px) and (max-width: 1919px) {
+
+    :root {
+
+        --sv-settings-sidebar-width: 284px;
+
+        --sv-font-heading: 18px;
+        --sv-font-nav: 15px;
+        --sv-font-submenu: 14px;
+        --sv-font-footer: 12px;
+
+        --sv-icon-nav: 20px;
+        --sv-icon-submenu: 16px;
+
+        --sv-nav-height: 50px;
+        --sv-submenu-height: 42px;
+
+    }
+
+}
+
+/* =====================================================
+   LAPTOPS
+   1101px - 1439px
+===================================================== */
+
+@media (min-width: 1101px) and (max-width: 1439px) {
+
+    :root {
+
+        --sv-settings-sidebar-width: 270px;
+
+        --sv-font-heading: 17px;
+        --sv-font-nav: 14px;
+        --sv-font-submenu: 13px;
+        --sv-font-footer: 11px;
+
+        --sv-icon-nav: 19px;
+        --sv-icon-submenu: 15px;
+
+        --sv-nav-height: 47px;
+        --sv-submenu-height: 39px;
+
+    }
+
+    .sv-settings-sidebar {
+        padding: 18px 10px 10px;
+    }
+
+    .sv-settings-nav-button {
+        gap: 11px;
+    }
+
+    .sv-settings-page-content {
+        padding: 24px;
+    }
+
+}
+
+/* =====================================================
+   TABLET LANDSCAPE / SMALL LAPTOP
+   801px - 1100px
+===================================================== */
+
+@media (min-width: 801px) and (max-width: 1100px) {
+
+    :root {
+
+        --sv-settings-sidebar-width: 252px;
+
+        --sv-font-heading: 16px;
+        --sv-font-nav: 13.5px;
+        --sv-font-submenu: 12.5px;
+        --sv-font-footer: 11px;
+
+        --sv-icon-nav: 18px;
+        --sv-icon-submenu: 14px;
+
+        --sv-nav-height: 46px;
+        --sv-submenu-height: 40px;
+
+    }
+
+    .sv-settings-sidebar {
+        padding: 16px 9px 10px;
+    }
+
+    .sv-settings-nav-button {
+        gap: 10px;
+        padding: 9px 11px;
+    }
+
+    .sv-settings-submenu-list {
+        padding-left: 10px;
+    }
+
+    .sv-settings-page-content {
+        padding: 20px;
+    }
+
+}
+
+/* =====================================================
+   MOBILE + TABLET PORTRAIT
+   800px AND BELOW
+===================================================== */
+
+@media (max-width: 800px) {
+
+    :root {
+
+        --sv-font-heading: 18px;
+        --sv-font-nav: 14px;
+        --sv-font-submenu: 14px;
+        --sv-font-footer: 12px;
+
+        --sv-icon-nav: 20px;
+        --sv-icon-submenu: 16px;
+
+        --sv-nav-height: 48px;
+        --sv-submenu-height: 44px;
+
+    }
+
+    .sv-settings-sidebar {
+
+        width: min(284px, 87vw);
+
+        transform: translateX(-102%);
+
+        transition:
+            transform .3s ease;
+
+        z-index: 101;
+
+        padding: 20px 12px 12px;
+
+    }
+
+    /* OPEN */
+
+    .sv-settings-sidebar.is-mobile-open {
+
+        transform: translateX(0);
+
+    }
+
+    /* PAGE CONTENT */
+
+    .sv-settings-page-content {
+
+        margin-left: 0;
+
+        padding: 78px 16px 20px;
+
+    }
+
+    /* MOBILE MENU BUTTON */
+
+    .sv-settings-mobile-trigger {
+
+        position: fixed;
+
+        top: calc(var(--sv-header-height) + 12px);
+        left: 13px;
+
+        z-index: 102;
+
+        display: grid;
+        place-items: center;
+
+        width: 44px;
+        height: 44px;
+
+        background: var(--sv-sidebar-bg);
+        color: #FFFFFF;
+
+        border: none;
+        border-radius: 10px;
+
+        box-shadow:
+            0 3px 12px rgba(0,0,0,.12);
+
+        cursor: pointer;
+
+    }
+
+    /* BACKDROP */
+
+    .sv-settings-backdrop {
+
+        position: fixed;
+
+        inset: var(--sv-header-height) 0 0;
+
+        z-index: 100;
+
+        display: block;
+
+        width: 100%;
+
+        background: rgba(12,22,39,.35);
+
+        border: 0;
+
+        cursor: pointer;
+
+    }
+
+}
+
+/* =====================================================
+   SMALL MOBILE / PDA
+   480px AND BELOW
+===================================================== */
+
+@media (max-width: 480px) {
+
+    :root {
+
+        --sv-font-heading: 17px;
+        --sv-font-nav: 14px;
+        --sv-font-submenu: 13px;
+
+        --sv-icon-nav: 19px;
+        --sv-icon-submenu: 15px;
+
+    }
+
+    .sv-settings-sidebar {
+
+        width: min(280px, 88vw);
+
+        padding: 16px 10px;
+
+    }
+
+    .sv-settings-nav-button {
+
+        gap: 11px;
+        padding: 10px 12px;
+
+    }
+
+    .sv-settings-submenu-list {
+        padding-left: 12px;
+    }
+
+    .sv-settings-page-content {
+        padding: 74px 12px 16px;
+    }
+
+}
+
+/* =====================================================
+   REDUCED MOTION
+===================================================== */
+
+@media (prefers-reduced-motion: reduce) {
+
+    .sv-settings-sidebar,
+    .sv-settings-submenu,
+    .sv-settings-nav-chevron,
+    .sv-settings-nav-button,
+    .sv-settings-submenu-button {
+
+        transition: none;
+
+    }
+
+}

@@ -458,9 +458,9 @@ export default function PickingProcess() {
             Pantalla Monitor
           </div>
 
-          <div className="monitor-title-big">
+          <h1 className="monitor-title-big">
             Proceso de Picking
-          </div>
+          </h1>
         </div>
 
         <div className="page-control">
@@ -753,3 +753,6 @@ export default function PickingProcess() {
     </div>
   );
 }
+
+
+

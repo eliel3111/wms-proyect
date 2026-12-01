@@ -1443,3 +1443,27 @@
     flex-wrap: wrap;
   }
 }
+
+/* =====================================================
+   PANTALLA MONITOR
+   ELIMINAR PADDING Y FONDO GRIS DEL CONTENIDO
+===================================================== */
+
+.wms-inventory-page {
+  background: #ffffff;
+  padding: 0;
+}
+
+.wms-inventory-page
+.sv-settings-page-content.wms-inventory-page-content {
+  padding: 0 !important;
+  background: #ffffff !important;
+
+  border-radius: 0;
+  box-shadow: none;
+
+  min-width: 0;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+

@@ -1,0 +1,731 @@
+
+/* =========================================================
+   SIDIAL WMS
+   INSPECTION APPROVED MODAL
+========================================================= */
+
+
+/* =========================================================
+   MODAL
+========================================================= */
+
+.inspection-approved-modal {
+
+    width: min(450px, calc(100% - 28px));
+
+    max-width: 450px;
+
+    max-height: calc(100vh - 28px);
+    max-height: calc(100dvh - 28px);
+
+    position: fixed;
+
+    inset: 0;
+
+    margin: auto;
+
+    padding: 0;
+
+    box-sizing: border-box;
+
+    overflow-y: auto;
+
+    border: 2px solid #4ade80;
+
+    border-radius: 22px;
+
+    outline: none;
+
+    background: linear-gradient(
+        145deg,
+        #108547 0%,
+        #087443 50%,
+        #065f36 100%
+    );
+
+    color: #ffffff;
+
+    font-family: var(
+        --font-ui,
+        "Geist Variable",
+        Inter,
+        system-ui,
+        sans-serif
+    );
+
+    box-shadow:
+        0 24px 80px rgba(0, 0, 0, 0.35);
+
+}
+
+
+/* =========================================================
+   BACKDROP
+   OCULTAR VISUALMENTE EL RESTO DE LA PANTALLA
+========================================================= */
+
+.inspection-approved-modal::backdrop {
+
+    background: rgba(
+        6,
+        26,
+        17,
+        0.95
+    );
+
+    backdrop-filter: blur(4px);
+
+}
+
+
+/* =========================================================
+   GREEN FLASH
+========================================================= */
+
+.inspection-approved-modal[open] {
+
+    animation:
+        inspection-approved-flash
+        400ms
+        ease-in-out
+        2;
+
+}
+
+
+/* =========================================================
+   MODAL CONTENT
+========================================================= */
+
+.inspection-approved-content {
+
+    width: 100%;
+
+    padding: 32px 26px 24px;
+
+    box-sizing: border-box;
+
+    display: flex;
+
+    flex-direction: column;
+
+    align-items: center;
+
+    justify-content: center;
+
+    text-align: center;
+
+}
+
+
+/* =========================================================
+   SUCCESS ICON WRAPPER
+========================================================= */
+
+.inspection-approved-icon-wrapper {
+
+    width: 108px;
+
+    height: 108px;
+
+    flex-shrink: 0;
+
+    margin-bottom: 24px;
+
+    display: flex;
+
+    align-items: center;
+
+    justify-content: center;
+
+    box-sizing: border-box;
+
+    border: 5px solid #86efac;
+
+    border-radius: 50%;
+
+    background: #ffffff;
+
+    color: #16a34a;
+
+    box-shadow:
+        0 0 0 9px rgba(187, 247, 208, 0.16),
+        0 10px 25px rgba(0, 0, 0, 0.15);
+
+}
+
+
+.inspection-approved-icon-wrapper svg {
+
+    width: 68px;
+
+    height: 68px;
+
+    flex-shrink: 0;
+
+}
+
+
+/* =========================================================
+   EYEBROW
+========================================================= */
+
+.inspection-approved-eyebrow {
+
+    display: block;
+
+    margin-bottom: 9px;
+
+    color: #bbf7d0;
+
+    font-size: 11px;
+
+    line-height: 16px;
+
+    font-weight: 650;
+
+    letter-spacing: 0.13em;
+
+    text-transform: uppercase;
+
+}
+
+
+/* =========================================================
+   MAIN TITLE
+========================================================= */
+
+.inspection-approved-title {
+
+    width: 100%;
+
+    margin: 0;
+
+    padding: 0;
+
+    color: #ffffff;
+
+    font-family: var(
+        --font-ui,
+        "Geist Variable",
+        sans-serif
+    );
+
+    font-size: 32px;
+
+    line-height: 1.12;
+
+    font-weight: 800;
+
+    letter-spacing: -0.035em;
+
+    text-align: center;
+
+}
+
+
+/* =========================================================
+   DESCRIPTION
+========================================================= */
+
+.inspection-approved-description {
+
+    max-width: 340px;
+
+    margin: 15px 0 24px;
+
+    color: #dcfce7;
+
+    font-size: 16px;
+
+    line-height: 1.55;
+
+    font-weight: 450;
+
+    letter-spacing: -0.008em;
+
+    text-align: center;
+
+}
+
+
+/* =========================================================
+   APPROVED STATUS
+========================================================= */
+
+.inspection-approved-status {
+
+    width: 100%;
+
+    min-height: 64px;
+
+    padding: 14px 18px;
+
+    box-sizing: border-box;
+
+    display: flex;
+
+    align-items: center;
+
+    justify-content: center;
+
+    gap: 12px;
+
+    border: 1px solid rgba(
+        187,
+        247,
+        208,
+        0.28
+    );
+
+    border-radius: 13px;
+
+    background: rgba(
+        0,
+        0,
+        0,
+        0.13
+    );
+
+    color: #ffffff;
+
+}
+
+
+.inspection-approved-status svg {
+
+    width: 27px;
+
+    height: 27px;
+
+    color: #bbf7d0;
+
+    flex-shrink: 0;
+
+}
+
+
+.inspection-approved-status span {
+
+    font-size: 23px;
+
+    line-height: 29px;
+
+    font-weight: 800;
+
+    letter-spacing: 0.045em;
+
+}
+
+
+/* =========================================================
+   PROGRESS TRACK
+========================================================= */
+
+.inspection-approved-progress-track {
+
+    width: 100%;
+
+    height: 5px;
+
+    margin-top: 26px;
+
+    overflow: hidden;
+
+    border-radius: 999px;
+
+    background: rgba(
+        255,
+        255,
+        255,
+        0.20
+    );
+
+}
+
+
+/* =========================================================
+   PROGRESS FILL
+========================================================= */
+
+.inspection-approved-progress-fill {
+
+    width: 100%;
+
+    height: 100%;
+
+    border-radius: inherit;
+
+    background: #86efac;
+
+    transform-origin: left center;
+
+    animation:
+        inspection-approved-countdown
+        3000ms
+        linear
+        800ms
+        forwards;
+
+}
+
+
+/* =========================================================
+   FOOTER
+========================================================= */
+
+.inspection-approved-footer {
+
+    margin-top: 13px;
+
+    color: #bbf7d0;
+
+    font-size: 11.5px;
+
+    line-height: 17px;
+
+    font-weight: 450;
+
+    text-align: center;
+
+}
+
+
+/* =========================================================
+   GREEN PULSE ANIMATION
+
+   2 PULSOS EN 800MS.
+   EL TEXTO SIEMPRE PERMANECE VISIBLE.
+========================================================= */
+
+@keyframes inspection-approved-flash {
+
+    0%,
+    100% {
+
+        border-color: #4ade80;
+
+        box-shadow:
+            0 24px 80px rgba(0, 0, 0, 0.35);
+
+    }
+
+    50% {
+
+        border-color: #86efac;
+
+        box-shadow:
+            0 0 0 5px rgba(74, 222, 128, 0.35),
+            0 0 40px rgba(34, 197, 94, 0.65),
+            0 0 75px rgba(34, 197, 94, 0.35);
+
+    }
+
+}
+
+
+/* =========================================================
+   COUNTDOWN ANIMATION
+========================================================= */
+
+@keyframes inspection-approved-countdown {
+
+    from {
+        transform: scaleX(1);
+    }
+
+    to {
+        transform: scaleX(0);
+    }
+
+}
+
+
+/* =========================================================
+   MOBILE / PDA
+========================================================= */
+
+@media (max-width: 700px) {
+
+    .inspection-approved-modal {
+
+        width: calc(100% - 24px);
+
+        max-width: 420px;
+
+        border-radius: 19px;
+
+    }
+
+
+    .inspection-approved-content {
+
+        padding: 28px 20px 22px;
+
+    }
+
+
+    /* SUCCESS ICON */
+
+    .inspection-approved-icon-wrapper {
+
+        width: 96px;
+
+        height: 96px;
+
+        margin-bottom: 22px;
+
+    }
+
+
+    .inspection-approved-icon-wrapper svg {
+
+        width: 62px;
+
+        height: 62px;
+
+    }
+
+
+    /* EYEBROW */
+
+    .inspection-approved-eyebrow {
+
+        font-size: 10.5px;
+
+        line-height: 15px;
+
+        margin-bottom: 9px;
+
+    }
+
+
+    /* TITLE */
+
+    .inspection-approved-title {
+
+        font-size: 28px;
+
+        line-height: 1.15;
+
+        font-weight: 800;
+
+    }
+
+
+    /* DESCRIPTION */
+
+    .inspection-approved-description {
+
+        margin-top: 13px;
+
+        margin-bottom: 22px;
+
+        font-size: 15px;
+
+        line-height: 1.5;
+
+    }
+
+
+    /* STATUS */
+
+    .inspection-approved-status {
+
+        min-height: 61px;
+
+        gap: 10px;
+
+        padding: 12px 15px;
+
+    }
+
+
+    .inspection-approved-status span {
+
+        font-size: 21px;
+
+        line-height: 27px;
+
+    }
+
+
+    .inspection-approved-status svg {
+
+        width: 26px;
+
+        height: 26px;
+
+    }
+
+
+    /* PROGRESS */
+
+    .inspection-approved-progress-track {
+
+        margin-top: 23px;
+
+    }
+
+
+    .inspection-approved-footer {
+
+        font-size: 11px;
+
+    }
+
+}
+
+
+/* =========================================================
+   VERY SMALL PDA
+========================================================= */
+
+@media (max-width: 390px) {
+
+    .inspection-approved-content {
+
+        padding: 24px 16px 20px;
+
+    }
+
+
+    .inspection-approved-icon-wrapper {
+
+        width: 86px;
+
+        height: 86px;
+
+        margin-bottom: 19px;
+
+    }
+
+
+    .inspection-approved-icon-wrapper svg {
+
+        width: 55px;
+
+        height: 55px;
+
+    }
+
+
+    .inspection-approved-title {
+
+        font-size: 25px;
+
+        line-height: 1.13;
+
+    }
+
+
+    .inspection-approved-description {
+
+        font-size: 14px;
+
+    }
+
+
+    .inspection-approved-status span {
+
+        font-size: 20px;
+
+    }
+
+}
+
+
+/* =========================================================
+   PDA LANDSCAPE / LOW HEIGHT
+========================================================= */
+
+@media (max-height: 500px) {
+
+    .inspection-approved-content {
+
+        padding: 16px;
+
+    }
+
+
+    .inspection-approved-icon-wrapper {
+
+        width: 65px;
+
+        height: 65px;
+
+        margin-bottom: 12px;
+
+    }
+
+
+    .inspection-approved-icon-wrapper svg {
+
+        width: 42px;
+
+        height: 42px;
+
+    }
+
+
+    .inspection-approved-title {
+
+        font-size: 24px;
+
+    }
+
+
+    .inspection-approved-description {
+
+        margin: 8px 0 12px;
+
+        font-size: 13px;
+
+    }
+
+
+    .inspection-approved-status {
+
+        min-height: 46px;
+
+        padding: 8px 12px;
+
+    }
+
+
+    .inspection-approved-status span {
+
+        font-size: 18px;
+
+    }
+
+
+    .inspection-approved-progress-track {
+
+        margin-top: 14px;
+
+    }
+
+}
+
+
+/* =========================================================
+   ACCESSIBILITY
+========================================================= */
+
+@media (prefers-reduced-motion: reduce) {
+
+    .inspection-approved-modal[open] {
+
+        animation: none;
+
+    }
+
+
+    .inspection-approved-progress-fill {
+
+        animation: none;
+
+    }
+
+}

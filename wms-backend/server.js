@@ -95,6 +95,11 @@ import {
 import {
   crearAjusteInventarioAdmCloud
 } from "./integrations/admcloud/admcloud.adjustmentStock.js";
+//Confirmar solicitud de devolucion
+import {
+  getReturnAuthorizationDetailsController
+} from "./integrations/admcloud/admcloudReturnAuthorizationService.js";
+
 
 import {
 
@@ -150,7 +155,10 @@ startAdmCloudCron();
 
 
 
-
+app.get(
+  "/api/returns/:tipo/:guid/authorization",
+  getReturnAuthorizationDetailsController
+);
 
 // ============================================================
 // TEST

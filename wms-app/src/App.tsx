@@ -45,7 +45,7 @@ import InspectionPage from "./pages/InspectionPage.tsx";
 import InspectionDocumentPage from "./pages/InspectionDocumentPage.tsx";
 import ReturnsPage from "./pages/ReturnsPage.tsx";
 import ReturnDocumentPage from "./pages/ReturnDocumentPage.tsx";
-
+import Settings from "./pages/Settings.tsx";
 import {
   ModalProvider
 } from "./context/ModalContext";
@@ -364,6 +364,11 @@ function App() {
           <Route
             path="/returns/:tipo/:erpId"
             element={<ReturnDocumentPage />}
+          />
+
+          <Route
+            path="/settings"
+            element={<Settings />}
           />
 
 

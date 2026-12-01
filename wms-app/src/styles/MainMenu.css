@@ -1,15 +1,66 @@
+
 /* =========================================================
-   MAIN MENU
+   SIDIAL WMS
+   MAIN MENU - ADAPTIVE WIDTH & HEIGHT
 ========================================================= */
 
 .menu-page {
+
+  /* CONFIGURACIÓN GENERAL */
+
+  --menu-top-offset: 56px;
+
+  --menu-columns: 2;
+  --menu-grid-width: 500px;
+
+  --menu-row-min: 104px;
+  --menu-row-max: 155px;
+
+  --menu-icon-size: 60px;
+  --menu-label-size: 14px;
+
+  --menu-gap: 12px;
+  --menu-card-padding: 8px;
+
   width: 100%;
-  min-height: 100vh;
+  min-width: 0;
+
+  height: calc(
+    100vh - var(--menu-top-offset)
+  );
+
+  height: calc(
+    100dvh - var(--menu-top-offset)
+  );
+
+  min-height: 0;
 
   margin: 0;
-  padding: 16px;
+
+  padding: clamp(
+    10px,
+    2.5dvh,
+    24px
+  ) clamp(
+    10px,
+    2vw,
+    40px
+  );
 
   box-sizing: border-box;
+
+  display: flex;
+  flex-direction: column;
+
+  overflow: hidden;
+
+  font-family: var(
+    --font-ui,
+    "Geist Variable",
+    Inter,
+    system-ui,
+    sans-serif
+  );
 
   background:
     radial-gradient(
@@ -38,55 +89,104 @@
 ========================================================= */
 
 .menu-header {
+
   width: 100%;
+
+  flex-shrink: 0;
 
   text-align: center;
 
-  margin-bottom: 20px;
+  margin-bottom: clamp(
+    10px,
+    2.2dvh,
+    22px
+  );
+
 }
 
 
-/* Texto pequeño */
+/* =========================================================
+   SUBTITLE
+========================================================= */
 
 .menu-subtitle {
+
   display: block;
 
-  font-size: 13px;
-  font-weight: 600;
+  margin-bottom: 3px;
 
-  letter-spacing: 1px;
+  font-family: var(
+    --font-ui,
+    "Geist Variable",
+    sans-serif
+  );
 
-  color: #6b7a90;
+  font-size: clamp(
+    10px,
+    1.5dvh,
+    12px
+  );
 
-  margin-bottom: 2px;
+  font-weight: 620;
+
+  line-height: 16px;
+
+  letter-spacing: 0.12em;
+
+  color: #718099;
+
 }
 
 
-/* Título */
+/* =========================================================
+   TITLE
+========================================================= */
 
 .menu-title {
+
   margin: 0;
 
-  font-size: clamp(26px, 4vw, 36px);
-  font-weight: 800;
+  font-family: var(
+    --font-ui,
+    "Geist Variable",
+    sans-serif
+  );
+
+  font-size: clamp(
+    22px,
+    min(4vw, 4.5dvh),
+    34px
+  );
+
+  font-weight: 720;
 
   line-height: 1.15;
 
-  color: #1f2d3d;
+  letter-spacing: -0.035em;
+
+  color: var(
+    --text-primary,
+    #17233c
+  );
+
 }
 
 
-/* Línea azul */
+/* =========================================================
+   UNDERLINE
+========================================================= */
 
 .menu-underline {
-  width: 40px;
-  height: 4px;
 
-  margin: 10px auto 0;
+  width: 36px;
+  height: 3px;
+
+  margin: 8px auto 0;
 
   border-radius: 999px;
 
-  background-color: #1e88e5;
+  background-color: #2878dd;
+
 }
 
 
@@ -95,97 +195,201 @@
 ========================================================= */
 
 .menu-image-container {
+
   width: 100%;
+
+  flex-shrink: 0;
 
   display: flex;
   align-items: center;
   justify-content: center;
 
-  padding-bottom: 15px;
+  padding-bottom: 10px;
 
   box-sizing: border-box;
+
 }
 
 
 .menu-image {
+
   width: 100%;
-  max-width: 300px;
+  max-width: 240px;
+
+  max-height: 15dvh;
 
   height: auto;
 
   object-fit: contain;
+
 }
 
 
 /* =========================================================
-   GRID
+   RESPONSIVE GRID
 ========================================================= */
 
 .menu-grid {
+
   width: 100%;
-  max-width: 1500px;
+
+  max-width: var(--menu-grid-width);
 
   margin: 0 auto;
+
+  /*
+    UTILIZA EL ESPACIO VERTICAL
+    QUE QUEDA DEBAJO DEL TÍTULO
+  */
+
+  flex: 1 1 0%;
+
+  min-height: 0;
+  min-width: 0;
 
   display: grid;
 
   /*
-    MOBILE DEFAULT:
-    2 COLUMNAS
+    COLUMNAS CONTROLADAS
+    POR ANCHO Y ALTURA
   */
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+
+  grid-template-columns: repeat(
+    var(--menu-columns),
+    minmax(0, 1fr)
+  );
 
   /*
-    TODAS LAS FILAS TIENEN
-    EXACTAMENTE LA MISMA ALTURA
+    LAS FILAS PUEDEN CRECER O REDUCIRSE
+    SEGÚN LA ALTURA DISPONIBLE
   */
-  grid-auto-rows: 150px;
 
-  gap: 12px;
+  grid-auto-rows: minmax(
+    var(--menu-row-min),
+    var(--menu-row-max)
+  );
+
+  gap: var(--menu-gap);
 
   padding: 4px;
 
   box-sizing: border-box;
 
+  align-content: start;
+  justify-content: center;
+
   align-items: stretch;
   justify-items: stretch;
+
+  /*
+    SCROLL SOLAMENTE SI NO EXISTE
+    SUFICIENTE ESPACIO
+  */
+
+  overflow-x: hidden;
+  overflow-y: auto;
+
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+
 }
 
 
 /* =========================================================
-   TODOS LOS HIJOS DEL GRID
-   MISMO TAMAÑO
+   NORMALIZAR TODOS LOS MENU BUTTONS
 ========================================================= */
 
 .menu-grid > * {
+
   width: 100% !important;
 
-  height: 150px !important;
-  min-height: 150px !important;
-  max-height: 150px !important;
+  height: 100% !important;
+
+  min-width: 0 !important;
+  min-height: 0 !important;
+
+  max-width: none !important;
+  max-height: none !important;
+
+  margin: 0 !important;
+
+  padding: var(--menu-card-padding) !important;
 
   box-sizing: border-box;
+
+  display: flex;
+
+  flex-direction: column;
+
+  align-items: center;
+  justify-content: center;
+
+  gap: 7px;
+
+  text-align: center;
+
+  /*
+    PERMITE AJUSTAR LOS SVG
+    AL TAMAÑO REAL DE CADA TARJETA
+  */
+
+  container-type: size;
+
 }
 
 
 /* =========================================================
-   CONTENIDO DEL MENU BUTTON
+   TIPOGRAFÍA DE LOS MENU BUTTONS
 ========================================================= */
 
-/*
-  Esto fuerza que cualquier botón/enlace directo
-  dentro del grid ocupe completamente su celda.
-*/
+.menu-grid > * {
 
-.menu-grid > a,
-.menu-grid > button,
-.menu-grid > div {
-  width: 100% !important;
-  height: 100% !important;
+  font-family: var(
+    --font-ui,
+    "Geist Variable",
+    sans-serif
+  ) !important;
+
+  font-size: var(--menu-label-size) !important;
+
+  font-weight: 600;
+
+  line-height: 1.25;
+
+  letter-spacing: -0.012em;
+
+}
+
+
+.menu-grid > * :is(
+  h1,
+  h2,
+  h3,
+  h4,
+  p,
+  span
+) {
+
+  max-width: 100%;
 
   min-width: 0;
 
-  box-sizing: border-box;
+  font-family: inherit !important;
+
+  font-size: var(--menu-label-size) !important;
+
+  font-weight: 600;
+
+  line-height: 1.25;
+
+  white-space: normal !important;
+
+  overflow-wrap: anywhere;
+
+  text-align: center;
+
+  letter-spacing: -0.012em;
+
 }
 
 
@@ -193,21 +397,720 @@
    NORMALIZAR SVG
 ========================================================= */
 
-/*
-  Aunque algunos SVG tengan 70px y otros 80px,
-  aquí los normalizamos visualmente.
-*/
-
 .menu-grid svg {
-  width: 64px !important;
-  height: 64px !important;
 
-  max-width: 64px;
-  max-height: 64px;
+  width: var(--menu-icon-size) !important;
+
+  height: var(--menu-icon-size) !important;
+
+  max-width: var(--menu-icon-size);
+
+  max-height: var(--menu-icon-size);
 
   display: block;
 
   flex-shrink: 0;
+
+}
+
+
+/* =========================================================
+   SVG DINÁMICO SEGÚN TAMAÑO DE LA TARJETA
+========================================================= */
+
+@supports (height: 1cqh) {
+
+  .menu-grid svg {
+
+    width: min(
+      var(--menu-icon-size),
+      38cqh,
+      55cqw
+    ) !important;
+
+    height: min(
+      var(--menu-icon-size),
+      38cqh,
+      55cqw
+    ) !important;
+
+  }
+
+}
+
+
+/* =========================================================
+   MOBILE PEQUEÑO
+   MENOS DE 400px
+========================================================= */
+
+@media (max-width: 399px) {
+
+  .menu-page {
+
+    --menu-columns: 2;
+
+    --menu-row-min: 100px;
+    --menu-row-max: 145px;
+
+    --menu-icon-size: 54px;
+    --menu-label-size: 12px;
+
+    --menu-gap: 9px;
+
+    --menu-card-padding: 7px;
+
+    padding: 10px;
+
+  }
+
+}
+
+
+/* =========================================================
+   MOBILE NORMAL
+   400px - 599px
+========================================================= */
+
+@media (min-width: 400px) and (max-width: 599px) {
+
+  .menu-page {
+
+    --menu-columns: 2;
+
+    --menu-grid-width: 500px;
+
+    --menu-row-min: 104px;
+    --menu-row-max: 150px;
+
+    --menu-icon-size: 58px;
+    --menu-label-size: 13px;
+
+    --menu-gap: 11px;
+
+    padding: 12px;
+
+  }
+
+}
+
+
+/* =========================================================
+   MOBILE GRANDE / PDA
+   600px - 767px
+========================================================= */
+
+@media (min-width: 600px) and (max-width: 767px) {
+
+  .menu-page {
+
+    --menu-columns: 3;
+
+    --menu-grid-width: 640px;
+
+    --menu-row-min: 110px;
+    --menu-row-max: 150px;
+
+    --menu-icon-size: 60px;
+    --menu-label-size: 14px;
+
+    --menu-gap: 14px;
+
+  }
+
+}
+
+
+/* =========================================================
+   TABLET
+   768px - 899px
+========================================================= */
+
+@media (min-width: 768px) and (max-width: 899px) {
+
+  .menu-page {
+
+    --menu-columns: 3;
+
+    --menu-grid-width: 720px;
+
+    --menu-row-min: 110px;
+    --menu-row-max: 155px;
+
+    --menu-icon-size: 64px;
+    --menu-label-size: 14px;
+
+    --menu-gap: 16px;
+
+  }
+
+}
+
+
+/* =========================================================
+   TABLET GRANDE / LAPTOP PEQUEÑA
+   900px - 1199px
+========================================================= */
+
+@media (min-width: 900px) and (max-width: 1199px) {
+
+  .menu-page {
+
+    --menu-columns: 4;
+
+    --menu-grid-width: 850px;
+
+    --menu-row-min: 110px;
+    --menu-row-max: 155px;
+
+    --menu-icon-size: 66px;
+    --menu-label-size: 14px;
+
+    --menu-gap: 16px;
+
+  }
+
+}
+
+
+/* =========================================================
+   LAPTOP
+   1200px - 1439px
+========================================================= */
+
+@media (min-width: 1200px) and (max-width: 1439px) {
+
+  .menu-page {
+
+    --menu-columns: 4;
+
+    --menu-grid-width: 760px;
+
+    --menu-row-min: 110px;
+    --menu-row-max: 155px;
+
+    --menu-icon-size: 68px;
+    --menu-label-size: 14px;
+
+    --menu-gap: 18px;
+
+  }
+
+}
+
+
+/* =========================================================
+   DESKTOP
+   1440px - 1799px
+========================================================= */
+
+@media (min-width: 1440px) and (max-width: 1799px) {
+
+  .menu-page {
+
+    --menu-columns: 5;
+
+    --menu-grid-width: 950px;
+
+    --menu-row-min: 115px;
+    --menu-row-max: 155px;
+
+    --menu-icon-size: 70px;
+    --menu-label-size: 14px;
+
+    --menu-gap: 18px;
+
+  }
+
+}
+
+
+/* =========================================================
+   MONITOR GRANDE
+   1800px+
+========================================================= */
+
+@media (min-width: 1800px) {
+
+  .menu-page {
+
+    --menu-columns: 6;
+
+    --menu-grid-width: 1160px;
+
+    --menu-row-min: 120px;
+    --menu-row-max: 160px;
+
+    --menu-icon-size: 72px;
+    --menu-label-size: 15px;
+
+    --menu-gap: 20px;
+
+  }
+
+}
+
+
+/* =========================================================
+   AJUSTES POR ALTURA
+   ESTAS REGLAS DEBEN IR DESPUÉS DE LAS DE ANCHO
+========================================================= */
+
+
+/* =========================================================
+   PANTALLAS CON MENOS DE 800px DE ALTO
+========================================================= */
+
+@media (max-height: 800px) {
+
+  .menu-page {
+
+    --menu-row-max: 140px;
+
+    --menu-icon-size: 58px;
+
+    --menu-gap: 10px;
+
+    padding-top: 12px;
+    padding-bottom: 12px;
+
+  }
+
+  .menu-header {
+
+    margin-bottom: 12px;
+
+  }
+
+  .menu-title {
+
+    font-size: 28px;
+
+  }
+
+  .menu-subtitle {
+
+    font-size: 11px;
+
+  }
+
+}
+
+
+/* =========================================================
+   MOBILE CON POCA ALTURA
+   AUMENTAMOS A 3 COLUMNAS
+========================================================= */
+
+@media
+  (min-width: 350px)
+  and (max-width: 599px)
+  and (max-height: 800px) {
+
+  .menu-page {
+
+    --menu-columns: 3;
+
+    --menu-row-min: 104px;
+    --menu-row-max: 135px;
+
+    --menu-icon-size: 48px;
+    --menu-label-size: 12px;
+
+    --menu-gap: 8px;
+
+    --menu-card-padding: 5px;
+
+  }
+
+  .menu-title {
+
+    font-size: 24px;
+
+  }
+
+  .menu-grid > * {
+
+    gap: 5px;
+
+  }
+
+}
+
+
+/* =========================================================
+   LAPTOP CON POCA ALTURA
+========================================================= */
+
+@media
+  (min-width: 900px)
+  and (max-height: 700px) {
+
+  .menu-page {
+
+    --menu-columns: 5;
+
+    --menu-grid-width: 950px;
+
+    --menu-row-min: 100px;
+    --menu-row-max: 130px;
+
+    --menu-icon-size: 54px;
+
+    --menu-label-size: 13px;
+
+    --menu-gap: 10px;
+
+  }
+
+}
+
+
+/* =========================================================
+   PANTALLAS CON MENOS DE 600px DE ALTO
+========================================================= */
+
+@media (max-height: 600px) {
+
+  .menu-page {
+
+    --menu-row-max: 115px;
+
+    --menu-icon-size: 46px;
+    --menu-label-size: 12px;
+
+    --menu-gap: 8px;
+
+    padding-top: 8px;
+    padding-bottom: 8px;
+
+  }
+
+  .menu-header {
+
+    margin-bottom: 8px;
+
+  }
+
+  .menu-title {
+
+    font-size: 22px;
+
+  }
+
+  .menu-subtitle {
+
+    font-size: 10px;
+
+    line-height: 13px;
+
+  }
+
+  .menu-underline {
+
+    height: 2px;
+
+    margin-top: 5px;
+
+  }
+
+  .menu-grid > * {
+
+    gap: 5px;
+
+  }
+
+}
+
+
+/* =========================================================
+   PDA HORIZONTAL
+========================================================= */
+
+@media
+  (min-width: 600px)
+  and (max-height: 550px)
+  and (orientation: landscape) {
+
+  .menu-page {
+
+    --menu-columns: 4;
+
+    --menu-grid-width: 750px;
+
+    --menu-row-min: 94px;
+    --menu-row-max: 105px;
+
+    --menu-icon-size: 42px;
+    --menu-label-size: 12px;
+
+    --menu-gap: 8px;
+
+  }
+
+}
+
+
+/* =========================================================
+   MONITOR ANCHO CON MUY POCA ALTURA
+========================================================= */
+
+@media
+  (min-width: 900px)
+  and (max-height: 550px) {
+
+  .menu-page {
+
+    --menu-columns: 6;
+
+    --menu-grid-width: 1080px;
+
+    --menu-row-min: 100px;
+    --menu-row-max: 115px;
+
+    --menu-icon-size: 46px;
+
+    --menu-label-size: 12px;
+
+    --menu-gap: 9px;
+
+  }
+
+}
+
+
+/* =========================================================
+   SCROLLBAR
+========================================================= */
+
+.menu-grid::-webkit-scrollbar {
+
+  width: 5px;
+
+}
+
+
+.menu-grid::-webkit-scrollbar-track {
+
+  background: transparent;
+
+}
+
+
+.menu-grid::-webkit-scrollbar-thumb {
+
+  background: #cbd5e1;
+
+  border-radius: 999px;
+
+}
+
+/* =========================================================
+   SIDIAL WMS
+   MAIN MENU - MOBILE ORIGINAL DESIGN
+   PANTALLAS MENORES DE 768px
+========================================================= */
+
+@media (width < 768px) {
+
+  /* =======================================================
+     MAIN MENU
+  ======================================================= */
+
+  .menu-page {
+    width: 100%;
+    min-height: 100vh;
+
+    height: auto;
+
+    margin: 0;
+    padding: 16px;
+
+    box-sizing: border-box;
+
+    background:
+      radial-gradient(
+        circle at 0% 0%,
+        rgba(123, 74, 106, 0.18) 0px,
+        transparent 300px
+      ),
+      radial-gradient(
+        circle at 100% 100%,
+        rgba(30, 136, 229, 0.18) 0px,
+        transparent 350px
+      ),
+      linear-gradient(
+        135deg,
+        #f8fafc 0%,
+        #eef2f7 40%,
+        #f5f7fa 100%
+      );
+
+    position: relative;
+  }
+
+
+  /* =======================================================
+     HEADER
+  ======================================================= */
+
+  .menu-header {
+    width: 100%;
+
+    text-align: center;
+
+    margin-bottom: 20px;
+  }
+
+
+  /* =======================================================
+     SUBTITLE
+  ======================================================= */
+
+  .menu-subtitle {
+    display: block;
+
+    font-size: 13px;
+    font-weight: 600;
+
+    letter-spacing: 1px;
+
+    color: #6b7a90;
+
+    margin-bottom: 2px;
+  }
+
+
+  /* =======================================================
+     TITLE
+  ======================================================= */
+
+  .menu-title {
+    margin: 0;
+
+    font-size: clamp(26px, 4vw, 36px);
+    font-weight: 800;
+
+    line-height: 1.15;
+
+    color: #1f2d3d;
+  }
+
+
+  /* =======================================================
+     UNDERLINE
+  ======================================================= */
+
+  .menu-underline {
+    width: 40px;
+    height: 4px;
+
+    margin: 10px auto 0;
+
+    border-radius: 999px;
+
+    background-color: #1e88e5;
+  }
+
+
+  /* =======================================================
+     IMAGE
+  ======================================================= */
+
+  .menu-image-container {
+    width: 100%;
+
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    padding-bottom: 15px;
+
+    box-sizing: border-box;
+  }
+
+
+  .menu-image {
+    width: 100%;
+    max-width: 300px;
+
+    height: auto;
+
+    object-fit: contain;
+  }
+
+
+  /* =======================================================
+     GRID - 2 COLUMNAS
+  ======================================================= */
+
+  .menu-grid {
+    width: 100%;
+    max-width: 1500px;
+
+    margin: 0 auto;
+
+    display: grid;
+
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
+
+    grid-auto-rows: 150px;
+
+    gap: 12px;
+
+    padding: 4px;
+
+    box-sizing: border-box;
+
+    align-items: stretch;
+    justify-items: stretch;
+  }
+
+
+  /* =======================================================
+     TODOS LOS BOTONES DEL GRID
+  ======================================================= */
+
+  .menu-grid > * {
+    width: 100% !important;
+
+    height: 150px !important;
+    min-height: 150px !important;
+    max-height: 150px !important;
+
+    box-sizing: border-box;
+  }
+
+
+  .menu-grid > a,
+  .menu-grid > button,
+  .menu-grid > div {
+    width: 100% !important;
+    height: 100% !important;
+
+    min-width: 0;
+
+    box-sizing: border-box;
+  }
+
+
+  /* =======================================================
+     SVG - TAMAÑO ORIGINAL
+  ======================================================= */
+
+  .menu-grid svg {
+    width: 64px !important;
+    height: 64px !important;
+
+    max-width: 64px;
+    max-height: 64px;
+
+    display: block;
+
+    flex-shrink: 0;
+  }
+
 }
 
 
@@ -239,7 +1142,8 @@
 
 
   .menu-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
 
     grid-auto-rows: 142px;
 
@@ -272,7 +1176,7 @@
    400px - 599px
 ========================================================= */
 
-@media (min-width: 400px) and (max-width: 599px) {
+@media (400px <= width < 600px) {
 
   .menu-page {
     padding: 12px;
@@ -282,7 +1186,8 @@
   .menu-grid {
     max-width: 500px;
 
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns:
+      repeat(2, minmax(0, 1fr));
 
     grid-auto-rows: 150px;
 
@@ -304,7 +1209,7 @@
    600px - 767px
 ========================================================= */
 
-@media (min-width: 600px) and (max-width: 767px) {
+@media (600px <= width < 768px) {
 
   .menu-page {
     padding: 16px;
@@ -314,7 +1219,8 @@
   .menu-grid {
     max-width: 620px;
 
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns:
+      repeat(3, minmax(0, 1fr));
 
     grid-auto-rows: 150px;
 
@@ -326,217 +1232,6 @@
     height: 150px !important;
     min-height: 150px !important;
     max-height: 150px !important;
-  }
-
-}
-
-
-/* =========================================================
-   TABLET
-   768px - 899px
-========================================================= */
-
-@media (min-width: 768px) and (max-width: 899px) {
-
-  .menu-page {
-    padding: 20px;
-  }
-
-
-  .menu-grid {
-    max-width: 720px;
-
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-
-    grid-auto-rows: 155px;
-
-    gap: 16px;
-  }
-
-
-  .menu-grid > * {
-    height: 155px !important;
-    min-height: 155px !important;
-    max-height: 155px !important;
-  }
-
-
-  .menu-grid svg {
-    width: 68px !important;
-    height: 68px !important;
-
-    max-width: 68px;
-    max-height: 68px;
-  }
-
-}
-
-
-/* =========================================================
-   TABLET GRANDE / LAPTOP PEQUEÑA
-   900px - 1199px
-========================================================= */
-
-@media (min-width: 900px) and (max-width: 1199px) {
-
-  .menu-page {
-    padding: 22px;
-  }
-
-
-  .menu-grid {
-    max-width: 900px;
-
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-
-    grid-auto-rows: 155px;
-
-    gap: 16px;
-  }
-
-
-  .menu-grid > * {
-    height: 155px !important;
-    min-height: 155px !important;
-    max-height: 155px !important;
-  }
-
-
-  .menu-grid svg {
-    width: 68px !important;
-    height: 68px !important;
-
-    max-width: 68px;
-    max-height: 68px;
-  }
-
-}
-
-
-/* =========================================================
-   LAPTOP
-   1200px - 1439px
-========================================================= */
-
-@media (min-width: 1200px) and (max-width: 1439px) {
-
-  .menu-page {
-    padding: 25px 40px;
-  }
-
-
-  .menu-grid {
-    max-width: 900px;
-
-    grid-template-columns: repeat(4, 165px);
-
-    grid-auto-rows: 155px;
-
-    justify-content: center;
-
-    gap: 18px;
-  }
-
-
-  .menu-grid > * {
-    height: 155px !important;
-    min-height: 155px !important;
-    max-height: 155px !important;
-  }
-
-
-  .menu-grid svg {
-    width: 68px !important;
-    height: 68px !important;
-
-    max-width: 68px;
-    max-height: 68px;
-  }
-
-}
-
-
-/* =========================================================
-   DESKTOP
-   1440px - 1799px
-========================================================= */
-
-@media (min-width: 1440px) and (max-width: 1799px) {
-
-  .menu-page {
-    padding: 28px 50px;
-  }
-
-
-  .menu-grid {
-    max-width: 1100px;
-
-    grid-template-columns: repeat(5, 165px);
-
-    grid-auto-rows: 155px;
-
-    justify-content: center;
-
-    gap: 20px;
-  }
-
-
-  .menu-grid > * {
-    height: 155px !important;
-    min-height: 155px !important;
-    max-height: 155px !important;
-  }
-
-
-  .menu-grid svg {
-    width: 70px !important;
-    height: 70px !important;
-
-    max-width: 70px;
-    max-height: 70px;
-  }
-
-}
-
-
-/* =========================================================
-   MONITOR GRANDE
-   1800px+
-========================================================= */
-
-@media (min-width: 1800px) {
-
-  .menu-page {
-    padding: 30px 60px;
-  }
-
-
-  .menu-grid {
-    max-width: 1350px;
-
-    grid-template-columns: repeat(6, 170px);
-
-    grid-auto-rows: 160px;
-
-    justify-content: center;
-
-    gap: 22px;
-  }
-
-
-  .menu-grid > * {
-    height: 160px !important;
-    min-height: 160px !important;
-    max-height: 160px !important;
-  }
-
-
-  .menu-grid svg {
-    width: 72px !important;
-    height: 72px !important;
-
-    max-width: 72px;
-    max-height: 72px;
   }
 
 }

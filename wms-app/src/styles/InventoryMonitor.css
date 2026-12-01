@@ -27,3 +27,262 @@
   opacity: 0.8;
   margin-top: 4px;
 }
+
+
+
+/* =====================================================
+   GARLAS CONTROL / SEÑOR VINO WMS
+   INVENTORY MONITOR
+===================================================== */
+
+
+/* =====================================================
+   INVENTORY CARD ORIGINAL
+===================================================== */
+
+.inventory-card {
+
+  border-radius: 12px;
+
+  display: flex;
+
+  flex-direction: column;
+
+  align-items: flex-start;
+
+  text-align: center;
+
+  cursor: pointer;
+
+  transition: all 0.25s ease;
+
+  padding-left: 15px;
+
+}
+
+
+/* =====================================================
+   TITLE
+===================================================== */
+
+.inventory-title {
+
+  font-size: 22px;
+
+  font-weight: 600;
+
+  margin: 0;
+
+}
+
+
+/* =====================================================
+   SUBTITLE
+===================================================== */
+
+.inventory-subtitle {
+
+  font-size: 14px;
+
+  opacity: 0.8;
+
+  margin-top: 4px;
+
+}
+
+
+/* =====================================================
+   NUEVO LAYOUT DE INVENTARIO
+===================================================== */
+
+.wms-inventory-page {
+
+  /* Respeta la altura de tu header existente */
+
+  --sv-header-height: var(
+    --header-h,
+    56px
+  );
+
+  width: 100%;
+
+  min-width: 0;
+
+  min-height: calc(
+    100vh - var(--sv-header-height)
+  );
+
+}
+
+
+/* =====================================================
+   CONTENIDO A LA DERECHA DEL SIDEBAR
+===================================================== */
+
+.wms-inventory-page-content {
+
+  min-width: 0;
+
+  box-sizing: border-box;
+
+  overflow-x: hidden;
+
+}
+
+
+/* =====================================================
+   TABLET
+===================================================== */
+
+@media (max-width: 800px) {
+
+  .wms-inventory-page-content {
+
+    padding-top: 78px;
+
+  }
+
+}
+
+
+/* =====================================================
+   PANTALLA MONITOR
+   ELIMINAR PADDING Y FONDO GRIS DEL CONTENIDO
+===================================================== */
+
+.wms-inventory-page {
+  background: #ffffff;
+  padding: 0;
+}
+
+.wms-inventory-page
+.sv-settings-page-content.wms-inventory-page-content {
+  padding: 0 !important;
+  background: #ffffff !important;
+
+  border-radius: 0;
+  box-shadow: none;
+
+  min-width: 0;
+  overflow-x: hidden;
+  box-sizing: border-box;
+}
+
+
+
+/* =====================================================
+   PANTALLA MONITOR - SIDEBAR BLANCO
+   APLICA SOLO A MONITOR INVENTORY
+===================================================== */
+
+/* SIDEBAR PRINCIPAL */
+
+#sv-inventory-sidebar {
+  background: #FFFFFF !important;
+  color: #333333 !important;
+
+  border-right: 1px solid #E5E7EB;
+  box-shadow: 2px 0 8px rgba(0, 0, 0, 0.03);
+}
+
+
+/* =====================================================
+   ENCABEZADO - PANTALLA MONITOR
+===================================================== */
+
+#sv-inventory-sidebar .sv-settings-sidebar-heading {
+  background: #FFFFFF;
+  color: #252525;
+  border-bottom: 1px solid #E5E7EB;
+}
+
+#sv-inventory-sidebar .sv-settings-sidebar-heading svg {
+  color: #333333;
+}
+
+
+/* =====================================================
+   GRUPOS - PICKING / INVENTARIO
+===================================================== */
+
+#sv-inventory-sidebar .sv-settings-nav-button {
+  background: transparent;
+  color: #333333;
+
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+#sv-inventory-sidebar .sv-settings-nav-button:hover {
+  background: #F3F4F6;
+  color: #222222;
+}
+
+#sv-inventory-sidebar .sv-settings-nav-button.is-open {
+  background: #F1F3F5;
+  color: #222222;
+}
+
+#sv-inventory-sidebar .sv-settings-nav-icon,
+#sv-inventory-sidebar .sv-settings-nav-chevron {
+  color: inherit;
+}
+
+
+/* =====================================================
+   SUBMENÚ - OPCIONES
+===================================================== */
+
+#sv-inventory-sidebar .sv-settings-submenu {
+  background: #FFFFFF;
+}
+
+#sv-inventory-sidebar .sv-settings-submenu-button {
+  color: #5B6472;
+  background: transparent;
+
+  transition:
+    background-color 0.2s ease,
+    color 0.2s ease;
+}
+
+#sv-inventory-sidebar .sv-settings-submenu-button:hover {
+  background: #F3F6FC;
+  color: #2563EB;
+}
+
+
+/* =====================================================
+   OPCIÓN ACTIVA - AZUL
+===================================================== */
+
+#sv-inventory-sidebar .sv-settings-submenu-button.is-active {
+  background: #2675D7;
+  color: #FFFFFF;
+  font-weight: 600;
+}
+
+#sv-inventory-sidebar .sv-settings-submenu-button.is-active:hover {
+  background: #1D65C0;
+  color: #FFFFFF;
+}
+
+#sv-inventory-sidebar .sv-settings-submenu-button.is-active svg {
+  color: #FFFFFF;
+}
+
+
+/* =====================================================
+   FOOTER
+===================================================== */
+
+#sv-inventory-sidebar .sv-settings-sidebar-footer {
+  background: #FFFFFF;
+  color: #717B8B;
+  border-top: 1px solid #E5E7EB;
+}
+
+#sv-inventory-sidebar .sv-settings-sidebar-footer svg {
+  color: #717B8B;
+}

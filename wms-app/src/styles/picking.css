@@ -3838,6 +3838,133 @@ input:checked+.slider:before {
 
 
 
+/* Encabezado igual al de Pedidos Asignados */
+
+.mainInner {
+  font-family: "Inter", "Segoe UI", Arial, sans-serif;
+}
+
+.mainInner > .monitor-header {
+  min-height: 120px;
+  padding: 22px 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  border: 0;
+  border-radius: 17px;
+  overflow: visible;
+  color: #fff;
+  background:
+    radial-gradient(
+      ellipse at 45% 55%,
+      rgba(89, 111, 55, 0.49),
+      transparent 56%
+    ),
+    linear-gradient(180deg, #0c0d0c, #020302);
+  box-shadow: none;
+}
+
+.mainInner > .monitor-header .monitor-header-parta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+}
+
+.mainInner > .monitor-header .monitor-title-small {
+  color: #c4c8c4;
+  opacity: 1;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 2px;
+  text-transform: none;
+}
+
+.mainInner > .monitor-header .monitor-title-big {
+  margin: 0;
+  color: #fff;
+  font-size: clamp(26px, 2.15vw, 33px);
+  font-weight: 800;
+  line-height: 1.06;
+  letter-spacing: -0.55px;
+}
+
+.mainInner > .monitor-header .page-control {
+  flex: 0 0 auto;
+  color: #16171b;
+  background: #ededf0;
+  border: 0;
+  box-shadow: 0 3px 7px rgba(0, 0, 0, 0.08);
+}
+
+.mainInner > .monitor-header .page-control:hover {
+  background: #fff;
+  transform: none;
+}
+
+@media (min-width: 769px) {
+  .mainInner {
+    padding: 18px 20px 28px;
+    gap: 19px;
+  }
+}
+
+@media (max-width: 768px) {
+  .mainInner {
+    padding: 12px;
+    gap: 15px;
+  }
+
+  .mainInner > .monitor-header {
+    min-height: 105px;
+    padding: 18px 20px;
+  }
+
+  .mainInner > .monitor-header .monitor-title-big {
+    font-size: 22px;
+  }
+
+  .mainInner > .monitor-header .page-control {
+    min-height: 42px;
+    padding: 4px 8px;
+    gap: 4px;
+  }
+
+  .mainInner > .monitor-header .pagination-text {
+    min-width: 0;
+    font-size: 12px;
+  }
+
+  .mainInner > .monitor-header .pagination-btn {
+    width: 30px;
+    height: 32px;
+    font-size: 20px;
+  }
+}
+
+@media (max-width: 480px) {
+  .mainInner > .monitor-header {
+    gap: 8px;
+    padding: 16px;
+  }
+
+  .mainInner > .monitor-header .monitor-title-small {
+    font-size: 11px;
+    letter-spacing: 1.3px;
+  }
+
+  .mainInner > .monitor-header .monitor-title-big {
+    font-size: 19px;
+  }
+}
 
 
+.pickersactivecontainer:has(> .pickerperson) {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
 

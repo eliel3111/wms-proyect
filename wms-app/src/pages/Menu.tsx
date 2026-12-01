@@ -1,48 +1,195 @@
+// wms-app/src/pages/Menu.tsx
+// Permisos actualizados desde PostgreSQL en cada visita al menú.
+// Conserva los SVG, títulos, rutas y estilos actuales.
+// Mientras se consultan permisos, muestra los mismos íconos como sombras skeleton.
+
 import { useAuth } from "../context/AuthProvider.tsx";
 import MenuButton from "../components/MenuButton.tsx";
+import apiClient from "../services/apiClient.ts";
 import "../styles/MainMenu.css";
+import "../styles/MainMenuSkeleton.css";
+import axios from "axios";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
-/*import { useState, useEffect } from "react";
-import apiClient from "../services/apiClient.ts";*/
+type PermissionMap = Record<string, Record<string, boolean>>;
 
+type ProfileResponse = {
+  user?: {
+    id: number;
+    is_active?: boolean;
+    permissions?: PermissionMap | null;
+  };
+};
+
+type PermissionsStatus = "checking" | "ready" | "error";
 
 export default function Menu() {
-  /*const { getToken, logout } = useAuth();
-  const [result, setResult] = useState("");*/
+  // El AuthProvider identifica al usuario, pero su función can()
+  // usa una copia de permisos que puede haber quedado desactualizada.
+  // Para el menú consultamos permisos NUEVOS en /auth/me.
+  const { user } = useAuth();
+  const userId = user?.id;
 
-  const { can } = useAuth();
+  const menuPageRef = useRef<HTMLDivElement>(null);
+  const activeRequestRef = useRef<AbortController | null>(null);
+  const lastCheckRef = useRef(0);
 
-  /*useEffect(() => {
-    console.log("CAN receive.view_po:", can("receive.view_po"));
-    console.log("CAN receive.start_receiving:", can("receive.start_receiving"));
-    console.log("CAN inventory.adjust_stock:", can("inventory.adjust_stock"));
-  }, []);*/
+  const [permissions, setPermissions] = useState<PermissionMap | null>(null);
+  const [permissionsStatus, setPermissionsStatus] =
+    useState<PermissionsStatus>("checking");
 
+  // ============================================================
+  // 1. ACTUALIZAR PERMISOS DESDE POSTGRESQL
+  // ============================================================
 
-  /*async function hangleCerrar() {
-    try {
-      await logout();
-    } catch (error) {
-      console.error(error)
+  const checkPermissions = useCallback(async (showLoading = false) => {
+    // Evitar consultas simultáneas al recuperar el foco de la ventana.
+    const now = Date.now();
+    if (!showLoading && now - lastCheckRef.current < 800) return;
+    lastCheckRef.current = now;
+
+    // Cancelar la petición anterior para no sobrescribir datos recientes.
+    activeRequestRef.current?.abort();
+    const controller = new AbortController();
+    activeRequestRef.current = controller;
+
+    if (showLoading) {
+      setPermissions(null); // no mostrar accesos con permisos antiguos
+      setPermissionsStatus("checking");
     }
-  }*/
 
-  /*async function handleCheckAuth() {
     try {
-      const token = await getToken();
-      console.log("TOKEN ENVIADO:", token);
-      let res = await apiClient.get("/auth/me");
-      const data = res.data;
-      setResult(JSON.stringify(data, null, 2));
+      // /api/auth/me consulta public.users.permissions en cada GET.
+      const response = await apiClient.get<ProfileResponse>("/auth/me", {
+        signal: controller.signal,
+        params: { _permissionsCheck: Date.now() },
+        headers: { "Cache-Control": "no-cache" },
+      });
 
+      if (controller.signal.aborted) return;
+
+      const freshUser = response.data?.user;
+      const freshPermissions = freshUser?.permissions;
+
+      if (
+        !freshUser ||
+        freshUser.id !== userId ||
+        freshUser.is_active === false ||
+        !freshPermissions ||
+        typeof freshPermissions !== "object" ||
+        Array.isArray(freshPermissions)
+      ) {
+        throw new Error("No se pudo verificar el perfil o sus permisos.");
+      }
+
+      setPermissions(freshPermissions);
+      setPermissionsStatus("ready");
     } catch (error) {
-      console.error(error);
-      setResult("Error al obtener el perfil.");
+      if (controller.signal.aborted || axios.isCancel(error)) return;
+      console.error("Error al actualizar permisos del menú:", error);
+      // Ante un error no mantenemos derechos potencialmente revocados.
+      setPermissions(null);
+      setPermissionsStatus("error");
     }
-  }*/
+  }, [userId]);
+
+  // ============================================================
+  // 2. COMPROBAR AL ENTRAR Y AL RETOMAR LA PÁGINA
+  // ============================================================
+
+  useEffect(() => {
+    if (!userId) {
+      setPermissions(null);
+      setPermissionsStatus("error");
+      return;
+    }
+
+    void checkPermissions(true);
+
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        void checkPermissions(true);
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void checkPermissions(true);
+      }
+    };
+
+    const onPermissionsChanged = () => {
+      void checkPermissions(true);
+    };
+
+    // Revisar silenciosamente cada 20 segundos mientras el menú esté abierto.
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void checkPermissions(false);
+      }
+    }, 20_000);
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("wms:permissions-updated", onPermissionsChanged);
+
+    return () => {
+      activeRequestRef.current?.abort();
+      window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("wms:permissions-updated", onPermissionsChanged);
+    };
+  }, [checkPermissions, userId]);
+
+  // ============================================================
+  // 3. COMPROBAR SI EL PERMISO ACTUAL ESTÁ ACTIVADO
+  // ============================================================
+
+  const can = (permission: string): boolean => {
+    if (permissionsStatus !== "ready" || !permissions) return false;
+    const parts = permission.split(".");
+    if (parts.length !== 2) return false;
+    const [moduleName, action] = parts;
+    return permissions[moduleName]?.[action] === true;
+  };
+
+  // ============================================================
+  // 4. AJUSTAR ALTURA REAL DISPONIBLE DEL MENÚ
+  // ============================================================
+
+  useLayoutEffect(() => {
+    const updateMenuHeight = () => {
+      const menuPage = menuPageRef.current;
+      if (!menuPage) return;
+      const topOffset = Math.max(0, menuPage.getBoundingClientRect().top);
+      menuPage.style.setProperty("--menu-top-offset", `${topOffset}px`);
+    };
+
+    updateMenuHeight();
+    window.addEventListener("resize", updateMenuHeight);
+
+    const observer = new ResizeObserver(updateMenuHeight);
+    const parent = menuPageRef.current?.parentElement;
+    if (parent) observer.observe(parent);
+
+    return () => {
+      window.removeEventListener("resize", updateMenuHeight);
+      observer.disconnect();
+    };
+  }, []);
 
   return (
-    <div className="menu-page">
+    <div
+      ref={menuPageRef}
+      className="menu-page"
+    >
       <div className="menu-header">
         <span className="menu-subtitle">SISTEMA WMS</span>
         <h1 className="menu-title">Menú Principal</h1>
@@ -50,11 +197,53 @@ export default function Menu() {
       </div>
 
 
-      <div className="menu-grid">
-        {can("receive.view_po") && (
+      {/* El estado de carga se anuncia sin alterar el diseño visual. */}
+      {permissionsStatus === "checking" && (
+        <span className="menu-loading-screenreader" role="status" aria-live="polite">
+          Verificando permisos de acceso...
+        </span>
+      )}
+
+      {permissionsStatus === "error" && (
+        <div role="alert" style={{ padding: "12px 0", color: "#b42318" }}>
+          No se pudieron actualizar tus permisos.
+          {" "}
+          <button
+            type="button"
+            onClick={() => void checkPermissions(true)}
+            style={{ marginLeft: 10, cursor: "pointer" }}
+          >
+            Reintentar
+          </button>
+        </div>
+      )}
+
+      <div
+        className={`menu-grid ${permissionsStatus === "checking" ? "menu-grid--checking" : ""}`}
+        aria-busy={permissionsStatus === "checking"}
+        onClickCapture={
+          permissionsStatus === "checking"
+            ? (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+              }
+            : undefined
+        }
+        onKeyDownCapture={
+          permissionsStatus === "checking"
+            ? (event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  event.stopPropagation();
+                }
+              }
+            : undefined
+        }
+      >
+        {(permissionsStatus === "checking" || can("receive.view_po")) && (
           <MenuButton
             title="Recepción"
-            route="/receiving"
+            route={permissionsStatus === "ready" ? "/receiving" : ""}
             icon={
               <svg
                 viewBox="0 0 512 512"
@@ -82,10 +271,10 @@ export default function Menu() {
           />
         )}
 
-        {can("putaway.execute") && (
+        {(permissionsStatus === "checking" || can("putaway.execute")) && (
           <MenuButton
             title="Put Away"
-            route="/putaway"
+            route={permissionsStatus === "ready" ? "/putaway" : ""}
             icon={
               <svg style={{ width: "70px", height: "70px" }} id="fi_10849148" enable-background="new 0 0 512 512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg"><g><circle cx="201.641" cy="256" fill="#46cc8d" r="147.547"></circle><path d="m295.495 142.146c21.049 25.505 33.693 58.203 33.693 93.854 0 81.488-66.059 147.547-147.547 147.547-35.651 0-68.349-12.644-93.854-33.693 27.062 32.792 68.017 53.693 113.854 53.693 81.488 0 147.547-66.059 147.547-147.547 0-45.837-20.902-86.792-53.693-113.854z" fill="#00c27a"></path><g fill="#d8ecfe"><path d="m473.438 85.156h-124.25l-15.532-15.531 15.532-15.531h124.25l15.531 15.531z"></path><path d="m473.438 209.406h-124.25l-15.532-15.531 15.532-15.531h124.25l15.531 15.531z"></path><path d="m473.438 333.656h-124.25l-15.532-15.531 15.532-15.531h124.25l15.531 15.531z"></path><path d="m473.438 457.906h-124.25l-15.532-15.531 15.532-15.531h124.25l15.531 15.531z"></path></g><path d="m235.799 208.435 49.575 43.819c2.252 1.99 2.252 5.503 0 7.493l-49.575 43.819c-3.228 2.853-8.311.561-8.311-3.746v-18.022c0-1.381-1.119-2.5-2.5-2.5h-31.112l-15.532-23.298 15.531-23.297h31.112c1.381 0 2.5-1.119 2.5-2.5v-18.022c0-4.307 5.084-6.599 8.312-3.746z" fill="#eaf6ff"></path><path d="m344.188 504.5h-21.062c-2.761 0-5-2.239-5-5v-487c0-2.761 2.239-5 5-5h21.062c2.761 0 5 2.239 5 5v487c0 2.761-2.239 5-5 5z" fill="#26a6fe"></path><path d="m499.5 504.5h-21.062c-2.761 0-5-2.239-5-5v-487c0-2.761 2.239-5 5-5h21.062c2.761 0 5 2.239 5 5v487c0 2.761-2.239 5-5 5z" fill="#26a6fe"></path><path d="m131.75 333.656h-118.25c-3.314 0-6-2.686-6-6v-144.312c0-2.761 2.239-5 5-5h41.594l15.531 15.531 15.531-15.531h46.594l15.531 69.891z" fill="#ffc344"></path><path d="m82.656 209.406h-26.062c-1.381 0-2.5-1.119-2.5-2.5v-28.562h31.062v28.562c0 1.381-1.119 2.5-2.5 2.5z" fill="#fff3be"></path><path d="m131.75 333.656h56.125c3.314 0 6-2.686 6-6v-144.312c0-2.761-2.239-5-5-5h-57.125z" fill="#feb237"></path><path d="m499.5 0h-21.062c-6.893 0-12.5 5.607-12.5 12.5v34.094h-109.25v-34.094c0-6.893-5.607-12.5-12.5-12.5h-21.062c-6.893 0-12.5 5.607-12.5 12.5v133.186c-28.881-28.641-67.624-44.733-108.984-44.733-10.795 0-21.58 1.117-32.053 3.319-4.054.852-6.649 4.829-5.796 8.882.852 4.054 4.835 6.647 8.882 5.796 9.461-1.989 19.207-2.998 28.967-2.998 42.655 0 82.23 18.951 108.984 52.088v175.917c-26.755 33.137-66.329 52.088-108.984 52.088-44.148 0-84.787-20.284-111.212-54.891h97.446c7.444 0 13.5-6.056 13.5-13.5v-40.859h18.612v13.021c0 4.982 2.821 9.349 7.363 11.396 4.52 2.039 9.665 1.285 13.415-2.029l49.575-43.818c5.616-4.964 5.636-13.751 0-18.732l-49.575-43.818c-3.733-3.3-8.875-4.077-13.415-2.031-4.542 2.047-7.364 6.414-7.364 11.396v13.022h-18.612v-41.859c0-6.893-5.607-12.5-12.5-12.5h-98.433c13.463-17.579 30.866-31.722 50.964-41.312 3.738-1.784 5.323-6.261 3.539-9.999-1.783-3.738-6.258-5.322-9.999-3.539-25.627 12.229-47.294 31.142-62.893 54.851h-59.553c-6.893 0-12.5 5.607-12.5 12.5v144.312c0 7.444 6.056 13.5 13.5 13.5h58.556c13.472 20.455 31.728 37.582 53.02 49.696 23.221 13.211 49.697 20.195 76.565 20.195 41.361 0 80.104-16.093 108.984-44.733v43.273c0 4.142 3.358 7.5 7.5 7.5s7.5-3.358 7.5-7.5c0-45.631 0-349.285 0-394.587h16.062v482h-16.062v-51.413c0-4.142-3.358-7.5-7.5-7.5s-7.5 3.358-7.5 7.5v53.913c0 6.893 5.607 12.5 12.5 12.5h21.062c6.893 0 12.5-5.607 12.5-12.5v-34.094h109.25v34.094c0 6.893 5.607 12.5 12.5 12.5h21.063c6.893 0 12.5-5.607 12.5-12.5v-487c0-6.893-5.607-12.5-12.5-12.5zm-274.513 240.203c5.514 0 10-4.486 10-10v-12.476l43.3 38.272-43.3 38.272v-12.476c0-5.514-4.486-10-10-10h-23.612v-31.594h23.612zm-38.612 85.953h-47.125v-140.312h47.125zm-108.719-140.312v16.062h-16.062v-16.062zm-62.656 0h31.594v21.062c0 5.514 4.486 10 10 10h26.062c5.514 0 10-4.486 10-10v-21.062h31.594v140.312h-109.25zm341.688-93.188h94.25l-94.25 70.688zm109.25 233.5h-109.25v-16.062h109.25zm-61.821-124.25h-47.429v-16.062h109.25v16.062h-26.821c-4.142 0-7.5 3.358-7.5 7.5s3.358 7.5 7.5 7.5h26.821v70.688l-94.25-70.688h32.429c4.142 0 7.5-3.358 7.5-7.5s-3.358-7.5-7.5-7.5zm61.821-31.062h-94.25l94.25-70.688zm-15 124.25h-94.25v-70.688zm-94.25 46.062h94.25l-94.25 70.688zm109.25 7.5v70.688h-94.25zm0-287.062v16.062h-109.25v-16.062zm-109.25 388.812v-16.062h109.25v16.062zm140.312 46.594h-16.062v-482h16.062z"></path><circle cx="162.813" cy="302.594" r="7.5"></circle></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g></svg>
 
@@ -94,61 +283,53 @@ export default function Menu() {
         )}
 
 
-        {can("transfer.create_session") && (
+        {(permissionsStatus === "checking" || can("transfer.create_session")) && (
           <MenuButton
             title="Traslado de Ubicacion"
-            route="/transfer"
+            route={permissionsStatus === "ready" ? "/transfer" : ""}
             icon={
               <svg enable-background="new 0 0 24 24" viewBox="0 0 24 24" style={{ width: "70px", height: "70px" }} xmlns="http://www.w3.org/2000/svg" id="fi_3179952"><path d="m18.25 8.13v10.24c0 .486-.394.88-.88.88h-14.337c-.484 0-.88-.396-.88-.88v-10.24c0-.486.394-.88.88-.88h14.337c.486 0 .88.394.88.88z" fill="#ffb74d"></path><path d="m18.5 7.338h-17c-.276 0-.5-.224-.5-.5v-2.906h18v2.905c0 .277-.224.501-.5.501z" fill="#ffcc80"></path><path d="m15.692.356h-11.384l-2.408 3.032h16.2z" fill="#ffa726"></path><path d="m15.75 24c-.414 0-.75-.336-.75-.75v-1.909c0-3.571 2.859-6.478 6.375-6.478h1.875c.414 0 .75.336.75.75s-.336.75-.75.75h-1.875c-2.688 0-4.875 2.233-4.875 4.978v1.909c0 .414-.336.75-.75.75z"></path><path d="m19.969 19.228c-.209 0-.417-.087-.565-.257-.272-.312-.24-.786.072-1.059l2.634-2.299-2.634-2.298c-.312-.272-.345-.746-.072-1.059.272-.312.746-.345 1.059-.072l3.281 2.863c.162.143.256.349.256.566s-.094.423-.257.565l-3.281 2.864c-.143.125-.318.186-.493.186z"></path><path d="m13.25 20h-10.5c-.965 0-1.75-.785-1.75-1.75v-11c0-.414.336-.75.75-.75h16.5c.414 0 .75.336.75.75v3c0 .414-.336.75-.75.75s-.75-.336-.75-.75v-2.25h-15v10.25c0 .136.114.25.25.25h10.5c.414 0 .75.336.75.75s-.336.75-.75.75z"></path><path d="m12.25 11h-4.5c-.414 0-.75-.336-.75-.75s.336-.75.75-.75h4.5c.414 0 .75.336.75.75s-.336.75-.75.75z"></path><path d="m19.25 8h-18.5c-.414 0-.75-.336-.75-.75v-3.5c0-.414.336-.75.75-.75h18.5c.414 0 .75.336.75.75v3.5c0 .414-.336.75-.75.75zm-17.75-1.5h17v-2h-17z"></path><path d="m19.25 4.5c-.203 0-.405-.082-.553-.243l-2.527-2.757h-12.34l-2.527 2.757c-.278.307-.755.326-1.06.046-.306-.279-.326-.754-.046-1.06l2.75-3c.142-.155.343-.243.553-.243h13c.21 0 .411.088.553.243l2.75 3c.28.306.26.78-.046 1.06-.144.132-.325.197-.507.197z"></path></svg>
             }
           />
         )}
 
-        {can("warehouse_transfer.create_transfer") && (
+        {(permissionsStatus === "checking" || can("warehouse_transfer.create_transfer")) && (
           <MenuButton
             title="Traslado de Almacen"
-            route="/warehouse-transfer"
+            route={permissionsStatus === "ready" ? "/warehouse-transfer" : ""}
             icon={
               <svg viewBox="0 0 512 512" style={{ width: "70px", height: "70px" }} xmlns="http://www.w3.org/2000/svg" id="fi_2897818"><g id="Filledoutline"><path d="m456 80v408h-416v-408l208-48z" fill="#0093b9"></path><path d="m104 168h288v320h-288z" fill="#e3e4e2"></path><path d="m456 80v34.67l-208-50.21-208 50.21v-34.67l208-48z" fill="#0884a9"></path><rect fill="#57c3c1" height="32" rx="16" transform="matrix(-1 0 0 -1 496 224)" width="64" x="216" y="96"></rect><path d="m480 72-232-56-232 56v32l232-56 232 56z" fill="#e3e4e2"></path><path d="m104 168h288v136h-288z" fill="#c9c9c8"></path><path d="m304 488v-128h-144v-128h-144v256z" fill="#f8bc1e"></path><path d="m208 360h48v48h-48z" fill="#f9da62"></path><path d="m304 368h-12a12 12 0 0 0 -12 12v20.305a63.7 63.7 0 0 1 -63.695 63.695h-36.305a12 12 0 0 0 -12 12v12h136z" fill="#f5a922"></path><path d="m64 360h48v48h-48z" fill="#f9da62"></path><path d="m160 368h-12a12 12 0 0 0 -12 12v20.305a63.7 63.7 0 0 1 -63.695 63.695h-36.305a12 12 0 0 0 -12 12v12h136z" fill="#f5a922"></path><path d="m64 232h48v48h-48z" fill="#f9da62"></path><path d="m160 240h-12a12 12 0 0 0 -12 12v20.305a63.7 63.7 0 0 1 -63.695 63.695h-36.305a12 12 0 0 0 -12 12v12h136z" fill="#f5a922"></path><path d="m120 448h16v16h-16z"></path><path d="m304 352h-136v-120a8 8 0 0 0 -8-8h-144a8 8 0 0 0 -8 8v256a8 8 0 0 0 8 8h288a8 8 0 0 0 8-8v-128a8 8 0 0 0 -8-8zm-88 16h32v32h-32zm-144-128h32v32h-32zm-48 0h32v40a8 8 0 0 0 8 8h48a8 8 0 0 0 8-8v-40h32v112h-128zm48 128h32v32h-32zm-48 0h32v40a8 8 0 0 0 8 8h48a8 8 0 0 0 8-8v-40h32v112h-128zm272 112h-128v-112h32v40a8 8 0 0 0 8 8h48a8 8 0 0 0 8-8v-40h32z"></path><path d="m264 448h16v16h-16z"></path><path d="m120 320h16v16h-16z"></path><path d="m478.123 111.776a7.941 7.941 0 0 0 1.877.224 8.023 8.023 0 0 0 6.926-3.984 8.237 8.237 0 0 0 1.074-4.2v-31.816a8 8 0 0 0 -6.123-7.776l-232-56a7.967 7.967 0 0 0 -3.754 0l-232 56a8 8 0 0 0 -6.123 7.776v31.773a8.322 8.322 0 0 0 1.374 4.718 8.013 8.013 0 0 0 8.5 3.285l14.126-3.409v99.633h16v-103.495l200-48.276 200 48.276v375.495h-48v-312a8 8 0 0 0 -8-8h-288a8 8 0 0 0 -8 8v32a8 8 0 0 0 8 8h280v16h-200v16h200v16h-200v16h200v16h-200v16h200v176h-56v16h160v-16h-24v-371.633zm-366.123 80.224v-16h272v16zm136-152a7.943 7.943 0 0 0 -1.877.224l-222.123 53.615v-15.539l224-54.07 224 54.07v15.54l-222.123-53.616a7.943 7.943 0 0 0 -1.877-.224z"></path><path d="m264 136a24 24 0 0 0 0-48h-32a24 24 0 0 0 0 48zm-40-24a8.009 8.009 0 0 1 8-8h32a8 8 0 0 1 0 16h-32a8.009 8.009 0 0 1 -8-8z"></path></g></svg>
             }
           />
         )}
 
-        {can("warehouse_transfer.access_receive_module") && (
+        {(permissionsStatus === "checking" || can("warehouse_transfer.access_receive_module")) && (
           <MenuButton
             title="Recibir Traslado"
-            route="/warehouse-transfer-receive"
+            route={permissionsStatus === "ready" ? "/warehouse-transfer-receive" : ""}
             icon={
               <svg style={{ width: "70px", height: "70px" }} viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg" id="fi_6384940"><g id="Layer_7" data-name="Layer 7"><path d="m50 47v6l-7.16 1.79a7.008 7.008 0 0 1 -3.92-.15l-12.9-4.3a1.49 1.49 0 0 1 -.19-2.75 5.487 5.487 0 0 1 2.48-.59 6.821 6.821 0 0 1 1.36.14l8.08 1.61a1.607 1.607 0 0 1 .63-2.95l5.06-.72a8.466 8.466 0 0 1 1.13-.08 8.028 8.028 0 0 1 4.45 1.35z" fill="#f1b37b"></path><path d="m42.14 54a7 7 0 0 0 1.7-.21l6.16-1.54v-5.25l-.98-.65a8.028 8.028 0 0 0 -4.45-1.35 8.466 8.466 0 0 0 -1.13.08l-5.06.72a1.607 1.607 0 0 0 -.63 2.95l-8.08-1.61a6.821 6.821 0 0 0 -1.36-.14 5.487 5.487 0 0 0 -2.241.486 1.47 1.47 0 0 0 -.069.434 1.486 1.486 0 0 0 1.02 1.42l12.9 4.3a6.975 6.975 0 0 0 2.22.36z" fill="#ffcda4"></path><path d="m9 9h36v32h-36z" fill="#926745"></path><path d="m11 9v5.994a6.021 6.021 0 0 0 2.773 4.984l2.041 1.338a14.154 14.154 0 0 0 6.178 2.226 76.083 76.083 0 0 0 8.085.458 3.862 3.862 0 0 1 3.835 2.924 3.755 3.755 0 0 1 -2.463 4.376 13.73 13.73 0 0 1 -3.237.66l3.288 6.577c.035.07.061.142.092.213a24.212 24.212 0 0 0 3.448.25h9.96v-30z" fill="#b48155"></path><path d="m34 32h8v2h-8z" fill="#5c4436"></path><path d="m27 36h15v2h-15z" fill="#5c4436"></path><path d="m32 27.74a1.755 1.755 0 0 1 -1.19 1.66 11.732 11.732 0 0 1 -3.72.6h-2.09l4.71 9.43a2.7 2.7 0 0 1 .29 1.21 1.363 1.363 0 0 1 -2.41.87l-2.08-2.5 1.14 1.52a1.773 1.773 0 0 1 .35 1.06 1.414 1.414 0 0 1 -2.41 1l-2.59-2.59.71 1.42a2.747 2.747 0 0 1 .29 1.23 1.344 1.344 0 0 1 -1.35 1.35 1.371 1.371 0 0 1 -1.06-.51l-1.77-2.21.04.15a5.043 5.043 0 0 1 .14 1.16 1.414 1.414 0 0 1 -2.41 1 12.194 12.194 0 0 1 -3.59-8.66v-1.93l4.94-7.9 3.83.43a77.643 77.643 0 0 0 8.49.47 1.741 1.741 0 0 1 1.74 1.74z" fill="#f1b37b"></path><path d="m28.64 42a1.361 1.361 0 0 0 1.36-1.36 2.7 2.7 0 0 0 -.29-1.21l-4.71-9.43h2.09a11.732 11.732 0 0 0 3.72-.6 1.742 1.742 0 0 0 1.165-1.5 77.538 77.538 0 0 1 -8.205-.466 6.12 6.12 0 0 0 -5.87 2.834l-1.874 3a6.731 6.731 0 0 0 -1.026 3.562 12.261 12.261 0 0 0 .93 4.69 11.947 11.947 0 0 0 1.37 2.423 1.381 1.381 0 0 0 .29.057 1.408 1.408 0 0 0 1.41-1.41 5.043 5.043 0 0 0 -.14-1.16l-.04-.15 1.77 2.21a1.371 1.371 0 0 0 1.06.51 1.344 1.344 0 0 0 1.35-1.35 2.747 2.747 0 0 0 -.29-1.23l-.71-1.42 2.59 2.59a1.414 1.414 0 0 0 2.41-1 1.773 1.773 0 0 0 -.35-1.06l-1.14-1.52 2.08 2.5a1.364 1.364 0 0 0 1.05.49z" fill="#ffcda4"></path><path d="m1 14 17 11-5 8-12-5z" fill="#336ea3"></path><path d="m23 9v10h8v-10" fill="#5c4436"></path><path d="m63 55-13-1v-8h13z" fill="#1b924a"></path><path d="m42 50h-3.39a2.585 2.585 0 0 1 -1.4-.408l1.078-1.684a.578.578 0 0 0 .322.092h3.39z" fill="#f1b37b"></path><path d="m15.276 27.359 1.834-2.935-16.11-10.424v12l8.036 3.349a5.062 5.062 0 0 0 6.24-1.99z" fill="#407dbc"></path><g fill="#f1b37b"><path d="m20 37.586h2v2.828h-2z" transform="matrix(.707 -.707 .707 .707 -21.426 26.272)"></path><path d="m24.8 39.717c-.022-.022-.052-.053-.072-.077l-2.5-3 1.538-1.28 2.5 3z"></path><path d="m16.91 38.681h2v2.917h-2z" transform="matrix(.781 -.624 .624 .781 -21.132 19.948)"></path></g><path d="m52 47.179a6.285 6.285 0 0 0 5.8 6.267l5.2.4v-7.846h-11z" fill="#40b450"></path></g></svg>
             }
           />
         )}
 
-        {can("picking_warehouse.view_pickers") && (
-          <MenuButton
-            title="Picking Monitor"
-            route="/picking-monitor"
-            icon={
-              <svg id="fi_10849180" style={{ width: "70px", height: "70px" }} enable-background="new 0 0 512 512" viewBox="0 0 512 512" xmlns="http://www.w3.org/2000/svg"><g><circle cx="333.656" cy="123.982" fill="#46cc8d" r="77.656"></circle><path d="m349.188 294.826-108.719-15.531v-88.187c0-2.761 2.239-5 5-5h26.062l15.531 15.531 15.531-15.531h31.062z" fill="#ffe177"></path><path d="m426.844 279.295-46.594 15.531-46.594-15.531v-93.187h31.063l15.531 15.531 15.531-15.531h26.062c2.761 0 5 2.239 5 5v88.187z" fill="#ffd15b"></path><path d="m69.625 123.982v31.062h57.125c2.761 0 5 2.239 5 5v249.563c0 13.807 11.193 25 25 25h6.062l15.531-31.063-15.531-31.062v-213.5c0-19.33-15.67-35-35-35z" fill="#c4e2ff"></path><path d="m385.881 65.762-41.928 41.928c-1.06 1.06-2.778 1.06-3.838 0l-21.923-21.923c-2.12-2.12-5.556-2.12-7.676 0l-16.167 16.167c-2.12 2.12-2.12 5.556 0 7.676l43.846 43.846c2.12 2.12 5.556 2.12 7.676 0l63.851-63.851c2.12-2.12 2.12-5.556 0-7.676l-16.167-16.167c-2.118-2.119-5.555-2.119-7.674 0z" fill="#d8ecfe"></path><path d="m302.594 388.013-108.719-15.53v-88.188c0-2.761 2.239-5 5-5h26.063l15.531 15.531 15.531-15.531h31.062z" fill="#ffd15b"></path><path d="m253.5 310.357h-26.062c-1.381 0-2.5-1.119-2.5-2.5v-28.562h31.062v28.562c0 1.381-1.119 2.5-2.5 2.5z" fill="#fff3be"></path><path d="m395.781 388.014-108.718-15.532v-93.187h31.062l15.531 15.531 15.532-15.531h31.062z" fill="#ffc344"></path><path d="m346.688 310.357h-26.062c-1.381 0-2.5-1.119-2.5-2.5v-28.562h31.062v28.562c0 1.381-1.12 2.5-2.5 2.5z" fill="#fff0ad"></path><path d="m473.438 372.482-46.594 15.531-46.594-15.531v-93.188h31.063l15.531 15.531 15.531-15.531h26.062c2.761 0 5 2.239 5 5v88.188z" fill="#feb237"></path><g fill="#fff3be"><path d="m439.875 310.357h-26.062c-1.381 0-2.5-1.119-2.5-2.5v-28.562h31.062v28.562c0 1.381-1.119 2.5-2.5 2.5z"></path><path d="m300.094 217.17h-26.062c-1.381 0-2.5-1.119-2.5-2.5v-28.562h31.062v28.562c0 1.381-1.12 2.5-2.5 2.5z"></path><path d="m393.281 217.17h-26.062c-1.381 0-2.5-1.119-2.5-2.5v-28.562h31.062v28.562c0 1.381-1.119 2.5-2.5 2.5z"></path></g><path d="m162.812 372.483h336.688c2.761 0 5 2.239 5 5v52.125c0 2.761-2.239 5-5 5h-336.688z" fill="#26a6fe"></path><path d="m499.5 372.485h-10v26.859c0 11.192-9.073 20.266-20.266 20.266h-306.422v15h336.688c2.761 0 5-2.239 5-5v-52.125c0-2.762-2.239-5-5-5z" fill="#0593fc"></path><circle cx="442.375" cy="434.607" fill="#685e68" r="31.063"></circle><circle cx="224.938" cy="434.607" fill="#685e68" r="31.062"></circle><path d="m7.5 128.982v21.062c0 2.761 2.239 5 5 5h57.125v-31.062h-57.125c-2.761 0-5 2.239-5 5z" fill="#685e68"></path><circle cx="442.375" cy="434.607" r="7.5"></circle><circle cx="224.938" cy="434.607" r="7.5"></circle><path d="m499.5 364.983h-18.562v-80.688c0-6.893-5.607-12.5-12.5-12.5h-34.094v-13.562c0-4.142-3.357-7.5-7.5-7.5s-7.5 3.358-7.5 7.5v13.562h-78.188v-78.185h16.062v21.06c0 5.514 4.486 10 10 10h26.062c5.514 0 10-4.486 10-10v-21.062h16.062v28.625c0 4.142 3.357 7.5 7.5 7.5s7.5-3.358 7.5-7.5v-31.125c0-6.893-5.607-12.5-12.5-12.5h-22.808c12.732-15.142 19.779-34.258 19.779-54.627 0-9.672-1.596-19.105-4.75-28.111l.961-.961c2.442-2.441 3.787-5.688 3.787-9.142s-1.345-6.7-3.786-9.141l-16.168-16.168c-3.374-3.372-8.162-4.486-12.471-3.344-14.984-11.826-33.509-18.283-52.732-18.283-26.527 0-51.07 12.036-67.337 33.022-2.538 3.274-1.941 7.985 1.333 10.522 1.367 1.06 2.984 1.573 4.589 1.573 2.239 0 4.455-.999 5.933-2.906 13.404-17.293 33.627-27.211 55.481-27.211 14.647 0 28.802 4.55 40.611 12.94l-32.232 32.232-18.539-18.54c-2.442-2.441-5.688-3.786-9.141-3.786-3.454 0-6.7 1.345-9.142 3.787l-16.165 16.166c-2.442 2.441-3.787 5.688-3.787 9.142s1.345 6.7 3.786 9.141l43.847 43.847c2.442 2.441 5.688 3.786 9.141 3.786 3.454 0 6.7-1.345 9.142-3.787l50.805-50.806c1.219 5.215 1.833 10.574 1.833 16.027 0 21.458-9.495 41.23-26.138 54.627h-88.041c-16.638-13.401-26.13-33.173-26.13-54.627 0-4.697.466-9.39 1.385-13.948.819-4.061-1.81-8.016-5.87-8.834-4.067-.824-8.016 1.81-8.834 5.87-1.115 5.532-1.681 11.222-1.681 16.913 0 20.368 7.046 39.484 19.776 54.627h-22.812c-6.893 0-12.5 5.607-12.5 12.5v80.688h-34.094c-6.893 0-12.5 5.607-12.5 12.5v80.688h-16.063v-206c0-23.435-19.065-42.5-42.5-42.5h-50.685v-8.031c0-4.142-3.358-7.5-7.5-7.5s-7.5 3.358-7.5 7.5v8.031h-49.625c-6.893 0-12.5 5.607-12.5 12.5v21.062c0 6.893 5.607 12.5 12.5 12.5h49.625v8.031c0 4.142 3.358 7.5 7.5 7.5s7.5-3.358 7.5-7.5v-8.031h47.125v184.54c0 4.142 3.358 7.5 7.5 7.5s7.5-3.358 7.5-7.5v-187.04c0-6.893-5.607-12.5-12.5-12.5h-49.625v-16.062h50.687c15.164 0 27.5 12.336 27.5 27.5v268.066c-8.98-.733-16.062-8.276-16.062-17.441v-26.523c0-4.142-3.358-7.5-7.5-7.5s-7.5 3.358-7.5 7.5v26.523c0 17.92 14.58 32.5 32.5 32.5h30.358c3.5 17.686 19.132 31.062 37.83 31.062s34.329-13.376 37.83-31.062h141.778c3.5 17.686 19.132 31.062 37.83 31.062s34.329-13.376 37.83-31.062h19.294c6.893 0 12.5-5.607 12.5-12.5v-52.125c0-6.894-5.607-12.501-12.5-12.501zm-157.466-218.296-40.915-40.916 13.235-13.236 20.457 20.458c3.982 3.982 10.463 3.982 14.445 0l40.462-40.462 13.235 13.236zm-327.034-15.205h47.125v16.062h-47.125zm450.938 233.501h-78.188v-78.188h16.062v21.062c0 5.514 4.486 10 10 10h26.062c5.514 0 10-4.486 10-10v-21.062h16.062v78.188zm-171.376-78.188h16.063v21.062c0 5.514 4.486 10 10 10h26.062c5.514 0 10-4.486 10-10v-21.062h16.062v78.188h-78.188v-78.188zm140.313 16.062h-16.062v-16.062h16.062zm-93.187 0h-16.062v-16.062h16.062zm46.593-93.187h-16.062v-16.062h16.062zm-109.25-16.063h16.062v16.062h-16.062zm-31.062 0h16.062v21.062c0 5.514 4.486 10 10 10h26.062c5.514 0 10-4.486 10-10v-21.06h16.062v78.185h-78.188v-78.187zm-15.532 93.188h16.063v16.062h-16.063zm-31.062 0h16.062v21.062c0 5.514 4.486 10 10 10h26.063c5.514 0 10-4.486 10-10v-21.062h16.062v78.188h-78.187zm23.562 171.375c-12.992 0-23.562-10.57-23.562-23.562s10.57-23.562 23.562-23.562 23.563 10.57 23.563 23.562-10.57 23.562-23.563 23.562zm217.438 0c-12.992 0-23.562-10.57-23.562-23.562s10.57-23.562 23.562-23.562 23.562 10.57 23.562 23.562-10.57 23.562-23.562 23.562zm54.625-31.062h-16.795c-3.5-17.686-19.132-31.063-37.83-31.063s-34.33 13.377-37.83 31.063h-141.778c-3.5-17.686-19.132-31.062-37.83-31.062s-34.33 13.377-37.83 31.063h-16.795v-47.125h326.688z"></path></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g><g></g></svg>
-            }
-          />
-        )}
+    
 
 
-        {can("picking_warehouse.view_pickers") && (
+        {(permissionsStatus === "checking" || can("picking_warehouse.view_pickers")) && (
           <MenuButton
             title="Recoger Pedidos"
-            route="/picking-user-init"
+            route={permissionsStatus === "ready" ? "/picking-user-init" : ""}
             icon={
               <svg id="fi_4529686" style={{ width: "70px", height: "70px" }} viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><g fill="#ffc588"><path d="m27.29 6v7.74h-15.85a3.87 3.87 0 0 1 0-7.74z"></path><path d="m22.66 7.94 5.34 5.61-13.83 13.78a3.87 3.87 0 0 1 -5.47-5.47l8.19-8.17z"></path><path d="m20.9 31.92a3.87 3.87 0 0 0 3.87 3.87 3.87 3.87 0 0 0 3.87-3.87v-11.08a3.81 3.81 0 0 1 3.8-3.84 3.81 3.81 0 0 1 3.22 1.77l.11.18a3.81 3.81 0 0 1 -.52 4.73l-5.48 5.47a3.87 3.87 0 0 0 0 5.47 3.87 3.87 0 0 0 5.47 0l7.63-7.62h4a6.29 6.29 0 0 0 4.47-1.85l5.07-5.07v-14.08h-29.12a6.39 6.39 0 0 0 -6.39 6.39z"></path></g><g fill="#fa9f4d"><path d="m20.9 21.1a1 1 0 0 1 -1-1v-7.76a7.4 7.4 0 0 1 2.45-5.5 1 1 0 0 1 1.34 1.49 5.38 5.38 0 0 0 -1.79 4v7.77a1 1 0 0 1 -1 1z"></path><path d="m17.21 14.37a1 1 0 0 1 -.71-1.71l7.23-7.21a1 1 0 0 1 1.42 1.42l-7.23 7.2a1 1 0 0 1 -.71.3z"></path></g><path d="m37.79 44.44-8.15-6.71v-7.64a1 1 0 0 0 -2 0v7.64l-7.89 6.49 1.25 1.54 7.62-6.26 7.9 6.5z" fill="#9fa0a3"></path><path d="m18.57 43.82h20.14v14.23h-20.14z" fill="#fdaf3f"></path><path d="m26.35 43.82h4.57v5.79h-4.57z" fill="#ffe550"></path><path d="m56.43 5h-17.73a1 1 0 0 0 0 2h16.73v12.68l-4.78 4.78a5.25 5.25 0 0 1 -3.76 1.54h-4a1.05 1.05 0 0 0 -.71.29l-7.65 7.71a2.87 2.87 0 0 1 -4.05-4.06l5.52-5.53a4.77 4.77 0 0 0 .67-6l-.11-.17a4.81 4.81 0 0 0 -8.87 2.57v11.11a2.87 2.87 0 1 1 -5.74 0v-19.58a5.4 5.4 0 0 1 5.34-5.34h6.41a1 1 0 0 0 0-2h-22.26a4.87 4.87 0 1 0 0 9.74h3l-1.25 1.26a1 1 0 1 0 1.41 1.41l5.3-5.29v8.09l-6.43 6.44a3 3 0 0 1 -4.06 0 2.87 2.87 0 0 1 0-4.06l1.64-1.63a1 1 0 0 0 0-1.42 1 1 0 0 0 -1.41 0l-1.64 1.61a4.87 4.87 0 1 0 6.88 6.85l5-5v8.91a4.86 4.86 0 0 0 7.74 3.92v1.89l-6.19 5.09h-2.86a1 1 0 0 0 -1 1v14.24a1 1 0 0 0 1 1h20.13a1 1 0 0 0 1-1v-3.44a1 1 0 0 0 -2 0v2.44h-18.13v-12.23h5.78v4.79a1 1 0 0 0 1 1h4.57a1 1 0 0 0 1-1v-4.79h5.78v4.79a1 1 0 0 0 2 0v-5.79a1 1 0 0 0 -1-1h-2.88l-6.18-5.09v-1.9a4.87 4.87 0 0 0 6.36-.47l7.29-7.36h3.6a7.28 7.28 0 0 0 5.18-2.14l5.07-5.08a1 1 0 0 0 .29-.7v-14.08a1 1 0 0 0 -1-1zm-39.95 7.69h-5a2.87 2.87 0 0 1 0-5.74h10.75c-.09.09-.19.18-.28.28zm13.44 35.92h-2.57v-3.79h2.57zm2.76-5.79h-8.08l4-3.32zm-3-22a2.81 2.81 0 0 1 5.18-1.5l.1.17a2.8 2.8 0 0 1 -.42 3.51l-4.9 4.9z"></path></svg>
             }
           />
         )}
 
-        {can("barcode.view") && (
+        {(permissionsStatus === "checking" || can("barcode.view")) && (
           <MenuButton
             title="Codigo de Barra"
-            route="/barcode-scanner" // Ajusta la ruta según tu configuración
+            route={permissionsStatus === "ready" ? "/barcode-scanner" : ""} // Ajusta la ruta según tu configuración
             icon={
               <svg id="fi_5393325" enable-background="new 0 0 53 53" style={{ width: "70px", height: "70px" }} viewBox="0 0 53 53" xmlns="http://www.w3.org/2000/svg"><g><g><g><path d="m12.7705078 52h-10.2705078c-.828125 0-1.5-.671875-1.5-1.5v-10.2705078c0-.828125.671875-1.5 1.5-1.5s1.5.671875 1.5 1.5v8.7705078h8.7705078c.828125 0 1.5.671875 1.5 1.5s-.671875 1.5-1.5 1.5z" fill="#2c3642"></path></g><g><path d="m50.5 14.2705078c-.828125 0-1.5-.671875-1.5-1.5v-8.7705078h-8.7705078c-.828125 0-1.5-.671875-1.5-1.5s.671875-1.5 1.5-1.5h10.2705078c.828125 0 1.5.671875 1.5 1.5v10.2705078c0 .828125-.671875 1.5-1.5 1.5z" fill="#2c3642"></path></g><g><path d="m50.5 52h-10.2705078c-.828125 0-1.5-.671875-1.5-1.5s.671875-1.5 1.5-1.5h8.7705078v-8.7705078c0-.828125.671875-1.5 1.5-1.5s1.5.671875 1.5 1.5v10.2705078c0 .828125-.671875 1.5-1.5 1.5z" fill="#2c3642"></path></g><g><path d="m2.5 14.2705078c-.828125 0-1.5-.671875-1.5-1.5v-10.2705078c0-.828125.671875-1.5 1.5-1.5h10.2705078c.828125 0 1.5.671875 1.5 1.5s-.671875 1.5-1.5 1.5h-8.7705078v8.7705078c0 .828125-.671875 1.5-1.5 1.5z" fill="#2c3642"></path></g></g><path d="m46.4151039 13.8069038.0000267 25.3862228c0 1.1047287-.8890991 2.0002289-1.9938278 2.0000038-3.634346-.0007515-13.1418991-.0035248-35.836956-.0137558-1.1042151-.0004997-1.999434-.8957825-1.9994345-2l-.0000134-25.372467c-.000001-1.1045694.8954301-2.000001 2-2.000001h35.830204c1.1045695-.0000009 2.000001.8954288 2.000001 1.9999972z" fill="#ededed"></path><g fill="#2c3642"><path d="m27.738 16.785h1.938v19.43h-1.938z"></path><path d="m38.214 16.785h1.938v19.43h-1.938z"></path><path d="m41.659 16.785h1.954v19.43h-1.954z"></path><path d="m14.54 16.785h1.907v19.406h-1.907z"></path><path d="m19.3087711 16.7851753h4.0762654v19.4298706l-4.0762654-.0242805z"></path><path d="m32.614 16.785h4.061v19.43h-4.061z"></path><path d="m25.385 16.785h.938v19.43h-.938z"></path><path d="m9.387 16.785h4.122v19.406h-4.122z"></path></g><path d="m52 26.5000153v.0000038c0 .885519-.7178535 1.6033726-1.6033745 1.6033726h-47.7932238c-.8855186 0-1.6033731-.7178535-1.6033731-1.6033726v-.0000038c0-.8855171.7178545-1.6033726 1.6033731-1.6033726h47.7932243c.8855205 0 1.603374.7178554 1.603374 1.6033726z" fill="#f34624"></path></g></svg>
             }
@@ -156,10 +337,10 @@ export default function Menu() {
         )}
 
 
-        {can("inventory.monitor") && (
+        {(permissionsStatus === "checking" || can("inventory.monitor")) && (
           <MenuButton
-            title="Pantalla Monitor de Inventario Fisico"
-            route="/inventory-monitor" // Ajusta la ruta según tu configuración
+            title="Pantalla Monitor"
+            route={permissionsStatus === "ready" ? "/inventory-monitor" : ""} // Ajusta la ruta según tu configuración
             icon={
               <svg viewBox="0 0 512 512" style={{ width: "70px", height: "70px" }} xmlns="http://www.w3.org/2000/svg" id="fi_10384183"><g id="Layer_1" data-name="Layer 1"><path d="m474.307 429.465h-436.613a25.265 25.265 0 0 1 -25.265-25.265v-298.2a25.264 25.264 0 0 1 25.265-25.26h436.613a25.264 25.264 0 0 1 25.264 25.26v298.2a25.265 25.265 0 0 1 -25.264 25.265z" fill="#393939"></path><path d="m57.176 429.465h-19.732a25.015 25.015 0 0 1 -25.015-25.016v-298.694a25.015 25.015 0 0 1 25.015-25.016h19.732a25.015 25.015 0 0 0 -25.015 25.016v298.694a25.015 25.015 0 0 0 25.015 25.016z" fill="#343434"></path><path d="m37.551 376.205v-270.343h436.9v270.343z" fill="#6cf"></path><path d="m301.609 477.054h-91.218v-47.589h91.218z" fill="#68544f"></path><path d="m230.7 477.054h-20.309v-47.589h20.309z" fill="#53433f"></path><path d="m355.468 489.244a12.19 12.19 0 0 1 -12.19 12.19h-174.556a12.19 12.19 0 1 1 0-24.38h174.556a12.19 12.19 0 0 1 12.19 12.19z" fill="#393939"></path><path d="m355.427 490.065a12.181 12.181 0 0 1 -12.149 11.369h-174.556a12.18 12.18 0 0 1 -12.148-11.369 13.169 13.169 0 0 0 7.692 2.458h183.469a13.171 13.171 0 0 0 7.692-2.458z" fill="#343434"></path><path d="m407.479 22.7v301.978a13.654 13.654 0 0 1 -13.654 13.654h-275.65a13.654 13.654 0 0 1 -13.654-13.654v-265.866l49.77-49.77h239.534a13.654 13.654 0 0 1 13.654 13.658z" fill="#f5f5f5"></path><path d="m138.318 338.332h-20.143a13.654 13.654 0 0 1 -13.654-13.655v-265.865l49.77-49.77-29.628 49.77v265.865a13.655 13.655 0 0 0 13.655 13.655z" fill="#e6e6e6"></path><path d="m154.291 58.812h-49.77l49.77-49.77z" fill="#bfbfbf"></path><path d="m246.633 138.315h75.619a75.619 75.619 0 1 1 -75.619-75.615z" fill="#ff5959"></path><path d="m340.986 119.582h-75.619v-75.619a75.619 75.619 0 0 1 75.619 75.619z" fill="#ffdf40"></path><path d="m470.092 74.091h-55.613v-50.8a20.677 20.677 0 0 0 -20.654-20.659h-239.534a7 7 0 0 0 -4.95 2.05l-49.77 49.769a7 7 0 0 0 -2.05 4.95v14.69h-55.613a32.3 32.3 0 0 0 -32.265 32.265v300.024a32.3 32.3 0 0 0 32.265 32.265h162.272v32.765h-33.948a18.979 18.979 0 1 0 0 37.958h171.536a18.979 18.979 0 1 0 0-37.958h-33.948v-32.765h162.272a32.3 32.3 0 0 0 32.265-32.265v-300.024a32.3 32.3 0 0 0 -32.265-32.265zm-351.917 271.831h275.65a20.678 20.678 0 0 0 20.654-20.654v-212.489h49.19v259.527h-415.338v-259.527h49.19v212.489a20.678 20.678 0 0 0 20.654 20.654zm282.3-322.636v301.982a6.662 6.662 0 0 1 -6.654 6.654h-275.646a6.662 6.662 0 0 1 -6.654-6.654v-258.868h42.77a7 7 0 0 0 7-7v-42.768h232.534a6.662 6.662 0 0 1 6.654 6.654zm-279.055 29.114 25.871-25.87v25.87zm225.327 437.99a4.984 4.984 0 0 1 -4.979 4.978h-171.536a4.979 4.979 0 1 1 0-9.958h171.536a4.985 4.985 0 0 1 4.979 4.98zm-52.927-18.98h-75.64v-32.765h75.64zm194.537-65.03a18.286 18.286 0 0 1 -18.265 18.265h-428.184a18.286 18.286 0 0 1 -18.265-18.265v-300.024a18.286 18.286 0 0 1 18.265-18.265h55.613v10.688h-56.19a7 7 0 0 0 -7 7v273.527a7 7 0 0 0 7 7h429.338a7 7 0 0 0 7-7v-273.527a7 7 0 0 0 -7-7h-56.19v-10.688h55.613a18.286 18.286 0 0 1 18.265 18.265zm-241.723-184.856a82.712 82.712 0 0 0 82.619-82.619 7 7 0 0 0 -7-7h-68.619v-68.619a7 7 0 0 0 -7-7 82.619 82.619 0 0 0 0 165.238zm-7-150.883v68.264a7 7 0 0 0 7 7h68.266a68.621 68.621 0 1 1 -75.264-75.264zm25.732 56.531h75.619a7 7 0 0 0 7-7 82.712 82.712 0 0 0 -82.619-82.619 7 7 0 0 0 -7 7v75.619a7 7 0 0 0 7 7zm7-75.265a68.745 68.745 0 0 1 61.265 61.265h-61.265zm-111.109 183.635h189.486a7 7 0 0 1 0 14h-189.486a7 7 0 0 1 0-14zm196.486 35.019a7 7 0 0 1 -7 7h-189.486a7 7 0 0 1 0-14h189.486a7 7 0 0 1 7 7zm0 28.017a7 7 0 0 1 -7 7h-189.486a7 7 0 0 1 0-14h189.486a7 7 0 0 1 7 7z"></path></g></svg>
             }
@@ -167,59 +348,59 @@ export default function Menu() {
         )}
 
 
-        {can("inventory.count_full") && (
+        {(permissionsStatus === "checking" || can("inventory.count_full")) && (
           <MenuButton
             title="Conteo de Inventario"
-            route="/inventory-count" // Ajusta la ruta según tu configuración
+            route={permissionsStatus === "ready" ? "/inventory-count" : ""} // Ajusta la ruta según tu configuración
             icon={
               <svg viewBox="0 -22 512 512" style={{ width: "70px", height: "70px" }} xmlns="http://www.w3.org/2000/svg" id="fi_1046277"><g fill="#e0824a"><path d="m455.828125 74.121094h-399.65625c-10.3125 0-18.671875-8.359375-18.671875-18.675782 0-10.3125 8.359375-18.671874 18.671875-18.671874h399.652344c10.316406 0 18.675781 8.359374 18.675781 18.671874 0 10.316407-8.359375 18.675782-18.671875 18.675782zm0 0"></path><path d="m455.828125 319.839844h-399.65625c-10.3125 0-18.671875-8.363282-18.671875-18.675782s8.359375-18.671874 18.671875-18.671874h399.652344c10.316406 0 18.675781 8.359374 18.675781 18.671874s-8.359375 18.675782-18.671875 18.675782zm0 0"></path><path d="m455.828125 196.980469h-399.65625c-10.3125 0-18.671875-8.363281-18.671875-18.675781s8.359375-18.671876 18.671875-18.671876h399.652344c10.316406 0 18.675781 8.359376 18.675781 18.671876s-8.359375 18.675781-18.671875 18.675781zm0 0"></path></g><path d="m255.898438 103.394531c-14.699219 0-26.609376-11.914062-26.609376-26.609375v-42.675781c0-14.695313 11.910157-26.609375 26.609376-26.609375 14.695312 0 26.609374 11.914062 26.609374 26.609375v42.675781c0 14.695313-11.914062 26.609375-26.609374 26.609375zm0 0" fill="#fd6f71"></path><path d="m249.289062 76.785156v-42.675781c0-11.160156 6.867188-20.707031 16.609376-24.660156-3.089844-1.253907-6.464844-1.949219-10-1.949219-14.699219 0-26.609376 11.914062-26.609376 26.609375v42.675781c0 14.695313 11.910157 26.609375 26.609376 26.609375 3.535156 0 6.910156-.699219 10-1.949219-9.742188-3.957031-16.609376-13.503906-16.609376-24.660156zm0 0" fill="#e36465"></path><path d="m202.679688 103.394531c-14.699219 0-26.609376-11.914062-26.609376-26.609375v-42.675781c0-14.695313 11.910157-26.609375 26.609376-26.609375 14.695312 0 26.605468 11.914062 26.605468 26.609375v42.675781c.003906 14.695313-11.910156 26.609375-26.605468 26.609375zm0 0" fill="#fd6f71"></path><path d="m196.070312 76.785156v-42.675781c0-11.160156 6.867188-20.707031 16.609376-24.660156-3.089844-1.253907-6.464844-1.949219-10-1.949219-14.699219 0-26.609376 11.914062-26.609376 26.609375v42.675781c0 14.695313 11.910157 26.609375 26.609376 26.609375 3.535156 0 6.910156-.699219 10-1.949219-9.738282-3.957031-16.609376-13.503906-16.609376-24.660156zm0 0" fill="#e36465"></path><path d="m341.496094 349.109375c-14.695313 0-26.609375-11.910156-26.609375-26.605469v-42.679687c0-14.695313 11.914062-26.605469 26.609375-26.605469 14.695312 0 26.609375 11.910156 26.609375 26.605469v42.679687c0 14.695313-11.914063 26.605469-26.609375 26.605469zm0 0" fill="#58b78c"></path><path d="m334.886719 322.503906v-42.679687c0-11.15625 6.871093-20.703125 16.609375-24.65625-3.089844-1.253907-6.460938-1.949219-10-1.949219-14.695313 0-26.609375 11.910156-26.609375 26.605469v42.679687c0 14.695313 11.914062 26.605469 26.609375 26.605469 3.539062 0 6.910156-.695313 10-1.949219-9.738282-3.953125-16.609375-13.5-16.609375-24.65625zm0 0" fill="#46926f"></path><path d="m170.503906 349.109375c-14.695312 0-26.609375-11.910156-26.609375-26.605469v-42.679687c0-14.695313 11.914063-26.605469 26.609375-26.605469 14.695313 0 26.609375 11.910156 26.609375 26.605469v42.679687c0 14.695313-11.914062 26.605469-26.609375 26.605469zm0 0" fill="#58b78c"></path><path d="m163.894531 322.503906v-42.679687c0-11.15625 6.871094-20.703125 16.609375-24.65625-3.089844-1.253907-6.460937-1.949219-10-1.949219-14.695312 0-26.609375 11.910156-26.609375 26.605469v42.679687c0 14.695313 11.914063 26.605469 26.609375 26.605469 3.539063 0 6.910156-.695313 10-1.949219-9.738281-3.953125-16.609375-13.5-16.609375-24.65625zm0 0" fill="#46926f"></path><path d="m328.191406 226.253906c-14.695312 0-26.609375-11.914062-26.609375-26.609375v-42.675781c0-14.695312 11.914063-26.609375 26.609375-26.609375 14.695313 0 26.609375 11.914063 26.609375 26.609375v42.675781c0 14.695313-11.914062 26.609375-26.609375 26.609375zm0 0" fill="#fadc60"></path><path d="m321.582031 199.644531v-42.675781c0-11.160156 6.871094-20.707031 16.609375-24.660156-3.089844-1.253906-6.460937-1.949219-10-1.949219-14.695312 0-26.609375 11.914063-26.609375 26.609375v42.675781c0 14.695313 11.914063 26.609375 26.609375 26.609375 3.539063 0 6.910156-.695312 10-1.949218-9.738281-3.957032-16.609375-13.503907-16.609375-24.660157zm0 0" fill="#e6cb59"></path><path d="m274.972656 226.253906c-14.695312 0-26.609375-11.914062-26.609375-26.609375v-42.675781c0-14.695312 11.914063-26.609375 26.609375-26.609375 14.695313 0 26.609375 11.914063 26.609375 26.609375v42.675781c0 14.695313-11.914062 26.609375-26.609375 26.609375zm0 0" fill="#fadc60"></path><path d="m268.363281 199.644531v-42.675781c0-11.160156 6.871094-20.707031 16.609375-24.660156-3.085937-1.253906-6.460937-1.949219-10-1.949219-14.695312 0-26.609375 11.914063-26.609375 26.609375v42.675781c0 14.695313 11.914063 26.609375 26.609375 26.609375 3.539063 0 6.914063-.695312 10-1.949218-9.738281-3.957032-16.609375-13.503907-16.609375-24.660157zm0 0" fill="#e6cb59"></path><path d="m183.808594 226.253906c-14.695313 0-26.609375-11.914062-26.609375-26.609375v-42.675781c0-14.695312 11.914062-26.609375 26.609375-26.609375 14.695312 0 26.609375 11.914063 26.609375 26.609375v42.675781c0 14.695313-11.914063 26.609375-26.609375 26.609375zm0 0" fill="#fadc60"></path><path d="m177.199219 199.644531v-42.675781c0-11.160156 6.871093-20.707031 16.609375-24.660156-3.089844-1.253906-6.460938-1.949219-10-1.949219-14.695313 0-26.609375 11.914063-26.609375 26.609375v42.675781c0 14.695313 11.914062 26.609375 26.609375 26.609375 3.539062 0 6.910156-.695312 10-1.949218-9.738282-3.957032-16.609375-13.503907-16.609375-24.660157zm0 0" fill="#e6cb59"></path><path d="m119.6875 426.117188h-52.1875v-410.46875c0-4.5 3.648438-8.148438 8.148438-8.148438h35.890624c4.5 0 8.148438 3.648438 8.148438 8.148438zm0 0" fill="#fa9f6a"></path><path d="m95.648438 7.5h-20c-4.5 0-8.148438 3.648438-8.148438 8.148438v410.46875h20v-410.46875c0-4.5 3.648438-8.148438 8.148438-8.148438zm0 0" fill="#eb8f59"></path><path d="m444.5 426.117188h-52.1875v-410.46875c0-4.5 3.648438-8.148438 8.148438-8.148438h35.890624c4.5 0 8.148438 3.648438 8.148438 8.148438zm0 0" fill="#fa9f6a"></path><path d="m420.460938 7.5h-20c-4.5 0-8.148438 3.648438-8.148438 8.148438v410.46875h20v-410.46875c0-4.5 3.648438-8.148438 8.148438-8.148438zm0 0" fill="#eb8f59"></path><path d="m493.285156 461.496094h-474.570312c-6.195313 0-11.214844-5.023438-11.214844-11.214844v-41.117188c0-6.195312 5.023438-11.21875 11.214844-11.21875h474.570312c6.195313 0 11.214844 5.023438 11.214844 11.21875v41.117188c0 6.195312-5.023438 11.214844-11.214844 11.214844zm0 0" fill="#596674"></path><path d="m37.5 450.28125v-41.121094c0-6.191406 5.023438-11.214844 11.214844-11.214844h-30c-6.195313 0-11.214844 5.023438-11.214844 11.214844v41.121094c0 6.191406 5.023438 11.214844 11.214844 11.214844h30c-6.191406 0-11.214844-5.019532-11.214844-11.214844zm0 0" fill="#565c62"></path><path d="m493.285156 390.445312h-41.285156v-63.105468h3.828125c14.429687 0 26.171875-11.742188 26.171875-26.175782 0-14.433593-11.742188-26.171874-26.171875-26.171874h-3.828125v-70.515626h3.828125c14.429687 0 26.171875-11.738281 26.171875-26.171874 0-14.433594-11.742188-26.171876-26.171875-26.171876h-3.828125v-21.777343c0-4.140625-3.355469-7.5-7.5-7.5s-7.5 3.359375-7.5 7.5v260.089843h-37.1875v-70.589843c0-.003907 0-.011719 0-.015625 0-.007813 0-.015625 0-.019532v-37.308593c0-.007813 0-.015625 0-.019531 0-.007813 0-.011719 0-.019532v-122.820312c0-.007813 0-.015625 0-.019532 0-.007812 0-.015624 0-.019531v-143.964843c0-.359376.289062-.648438.648438-.648438h35.890624c.359376 0 .648438.289062.648438.648438v87.226562c0 4.144531 3.355469 7.5 7.5 7.5s7.5-3.355469 7.5-7.5v-21.253906h3.828125c14.429687 0 26.171875-11.742188 26.171875-26.175782 0-14.429687-11.742188-26.171874-26.171875-26.171874h-3.828125v-13.625c0-8.628907-7.019531-15.648438-15.648438-15.648438h-35.890624c-8.628907 0-15.648438 7.019531-15.648438 15.648438v13.625h-95.15625c-2.355469-16.527344-16.59375-29.273438-33.757812-29.273438-10.753907 0-20.355469 5.007812-26.609376 12.804688-6.257812-7.796876-15.855468-12.804688-26.609374-12.804688-17.167969 0-31.40625 12.746094-33.761719 29.273438h-41.730469v-13.625c0-8.628907-7.019531-15.648438-15.648438-15.648438h-35.890624c-8.628907 0-15.648438 7.019531-15.648438 15.648438v13.625h-3.828125c-14.429687 0-26.171875 11.742187-26.171875 26.171874 0 14.433594 11.742188 26.175782 26.171875 26.175782h3.828125v70.511718h-3.828125c-14.429687 0-26.171875 11.738282-26.171875 26.171876 0 14.433593 11.742188 26.175781 26.171875 26.175781h3.828125v70.511719h-3.828125c-14.429687 0-26.171875 11.738281-26.171875 26.171874 0 14.433594 11.742188 26.175782 26.171875 26.175782h3.828125v63.105468h-41.285156c-10.320313 0-18.714844 8.398438-18.714844 18.71875v41.117188c0 10.320312 8.394531 18.714844 18.714844 18.714844h474.570312c10.320313 0 18.714844-8.394532 18.714844-18.714844v-41.117188c0-10.320312-8.394531-18.71875-18.714844-18.71875zm-41.285156-223.3125h3.828125c6.160156 0 11.171875 5.011719 11.171875 11.171876 0 6.164062-5.011719 11.175781-11.171875 11.175781h-3.828125zm0 122.859376h3.828125c6.160156 0 11.171875 5.011718 11.171875 11.171874 0 6.160157-5.011719 11.175782-11.171875 11.175782h-3.828125zm0-245.71875h3.828125c6.160156 0 11.171875 5.011718 11.171875 11.171874 0 6.160157-5.011719 11.175782-11.171875 11.175782h-3.828125zm-161.992188 0h94.804688v22.347656h-94.804688zm-53.222656-10.164063c0-10.539063 8.574219-19.109375 19.109375-19.109375 10.539063 0 19.109375 8.570312 19.109375 19.109375v42.675781c0 10.535156-8.570312 19.109375-19.109375 19.109375-10.535156 0-19.109375-8.574219-19.109375-19.109375zm-53.214844 0c0-10.539063 8.570313-19.109375 19.109376-19.109375 10.535156 0 19.105468 8.570312 19.105468 19.109375v42.675781c0 10.535156-8.570312 19.109375-19.105468 19.109375-10.539063 0-19.109376-8.574219-19.109376-19.109375zm-56.382812 10.164063h41.382812v22.347656h-41.382812zm0 37.347656h41.730469c2.355469 16.523437 16.59375 29.273437 33.761719 29.273437 10.75 0 20.351562-5.007812 26.605468-12.804687 6.257813 7.796875 15.859375 12.804687 26.609375 12.804687 17.167969 0 31.40625-12.75 33.761719-29.273437h95.15625v70.511718h-22.863281c-2.355469-16.527343-16.59375-29.273437-33.757813-29.273437-10.753906 0-20.351562 5.007813-26.609375 12.804687-6.257812-7.800781-15.855469-12.804687-26.609375-12.804687-17.164062 0-31.402344 12.75-33.757812 29.273437h-23.644532c-2.359374-16.527343-16.597656-29.273437-33.761718-29.273437-17.164063 0-31.402344 12.75-33.757813 29.273437h-22.863281zm257.625 85.511718v22.347657h-22.511719v-22.347657zm-37.511719 29.863282v2.648437c0 10.535157-8.570312 19.109375-19.109375 19.109375-10.535156 0-19.109375-8.574218-19.109375-19.109375v-42.675781c0-10.539062 8.574219-19.109375 19.109375-19.109375 10.539063 0 19.109375 8.570313 19.109375 19.109375v39.992188.015624zm-53.21875-40.027344v42.675781c0 10.535157-8.570312 19.109375-19.109375 19.109375-10.535156 0-19.109375-8.574218-19.109375-19.109375v-42.675781c0-10.539062 8.574219-19.109375 19.109375-19.109375 10.539063 0 19.109375 8.570313 19.109375 19.109375zm-53.21875 10.164062v22.347657h-22.945312v-22.347657zm-37.945312-10.164062v42.675781c0 10.535157-8.570313 19.109375-19.109375 19.109375-10.535156 0-19.109375-8.574218-19.109375-19.109375v-42.675781c0-10.539062 8.574219-19.109375 19.109375-19.109375 10.539062 0 19.109375 8.570313 19.109375 19.109375zm-75.730469 10.164062h22.511719v22.347657h-22.511719zm0 37.34375h22.859375c2.355469 16.527344 16.59375 29.277344 33.761719 29.277344 17.164062 0 31.402344-12.75 33.757812-29.277344h23.644532c2.355468 16.527344 16.59375 29.277344 33.761718 29.277344 10.753906 0 20.351563-5.007812 26.609375-12.808594 6.253907 7.800782 15.855469 12.808594 26.609375 12.808594 17.164063 0 31.402344-12.75 33.757813-29.277344h22.859375v70.515626h-9.554688c-2.355468-16.527344-16.59375-29.273438-33.757812-29.273438-17.167969 0-31.40625 12.746094-33.761719 29.273438h-18.761719c-4.144531 0-7.5 3.355468-7.5 7.5 0 4.140624 3.355469 7.5 7.5 7.5h18.414063v22.347656h-102.773438v-22.347656h56.359375c4.144532 0 7.5-3.359376 7.5-7.5 0-4.144532-3.355468-7.5-7.5-7.5h-56.707031c-2.359375-16.527344-16.59375-29.273438-33.761719-29.273438-17.164062 0-31.402344 12.746094-33.761718 29.273438h-9.554688zm257.625 85.515626v22.347656h-9.207031v-22.347656zm-24.207031-10.167969v42.679687c0 10.535156-8.574219 19.105469-19.109375 19.105469s-19.109375-8.570313-19.109375-19.105469v-42.679687c0-10.535157 8.574219-19.105469 19.109375-19.105469s19.109375 8.570312 19.109375 19.105469zm-170.992188 2.6875v37.304687.019532.019531 2.644531c0 10.539062-8.574219 19.109375-19.109375 19.109375s-19.109375-8.570313-19.109375-19.109375v-2.644531c0-.003907 0-.011719 0-.019531 0-.003907 0-.011719 0-.019532v-37.304687c0-.007813 0-.015625 0-.019531 0-.007813 0-.015626 0-.019532v-2.648437c0-10.535157 8.574219-19.105469 19.109375-19.105469s19.109375 8.570312 19.109375 19.105469v2.648437.019532zm-62.425781 7.480469h9.207031v22.347656h-9.207031zm0 37.347656h9.554688c2.359374 16.523437 16.597656 29.269531 33.761718 29.269531 17.164063 0 31.402344-12.746094 33.757813-29.269531h103.472656c2.355469 16.523437 16.59375 29.269531 33.757813 29.269531 17.167968 0 31.40625-12.746094 33.761718-29.269531h9.554688v63.105468h-257.621094zm-52.1875-251.003906c.214844-.703126.332031-1.445313.332031-2.214844 0-.773438-.117187-1.515625-.332031-2.214844v-32.917969c.214844-.699219.332031-1.441406.332031-2.214843 0-.769532-.117187-1.515626-.332031-2.214844v-18.910156c0-.359376.289062-.648438.648438-.648438h35.890624c.359376 0 .648438.289062.648438.648438v21.105468.019532.019531 37.308593.015626.019531 316.308593h-37.1875zm-18.828125-9.714844c-6.160156 0-11.171875-5.015625-11.171875-11.175782 0-6.160156 5.011719-11.171874 11.171875-11.171874h3.828125v22.347656zm0 122.855468c-6.160156 0-11.171875-5.011718-11.171875-11.171874 0-6.160157 5.011719-11.171876 11.171875-11.171876h3.828125v22.34375zm0 122.863282c-6.160156 0-11.171875-5.015625-11.171875-11.175782 0-6.160156 5.011719-11.171874 11.171875-11.171874h3.828125v22.347656zm440.828125 137.941406c0 2.046875-1.667969 3.714844-3.714844 3.714844h-474.570312c-2.046875 0-3.714844-1.667969-3.714844-3.714844v-41.117188c0-2.050781 1.667969-3.71875 3.714844-3.71875h474.570312c2.046875 0 3.714844 1.667969 3.714844 3.71875zm0 0"></path></svg>
-              
+
             }
           />
         )}
 
 
-        {can("inventory.count_full") && (
+        {(permissionsStatus === "checking" || can("inventory.count_full")) && (
           <MenuButton
             title="Inspeccion"
-            route="/inspection"
+            route={permissionsStatus === "ready" ? "/inspection" : ""}
             icon={
-             <svg
-  version="1.1"
-  id="fi_411712"
-  xmlns="http://www.w3.org/2000/svg"
-  xmlnsXlink="http://www.w3.org/1999/xlink"
-  x="0px"
-  y="0px"
-  viewBox="0 0 512 512"
-  style={{ width: "80px", height: "80px" }} 
-  xmlSpace="preserve"
->
-<path
-  fill="#B4E66E"
-  d="M358.614,102.079H50.772c-4.722,0-8.551,3.829-8.551,8.551v179.574h25.653
+              <svg
+                version="1.1"
+                id="fi_411712"
+                xmlns="http://www.w3.org/2000/svg"
+                xmlnsXlink="http://www.w3.org/1999/xlink"
+                x="0px"
+                y="0px"
+                viewBox="0 0 512 512"
+                style={{ width: "80px", height: "80px" }}
+                xmlSpace="preserve"
+              >
+                <path
+                  fill="#B4E66E"
+                  d="M358.614,102.079H50.772c-4.722,0-8.551,3.829-8.551,8.551v179.574h25.653
   c9.445,0,17.102,7.656,17.102,17.102c0,9.445-7.658,17.102-17.102,17.102H42.221v25.653
   c0,4.722,3.829,8.551,8.551,8.551h316.393
   V110.63C367.165,105.908,363.336,102.079,358.614,102.079z"
-/>
-<path
-  fill="#FFDC64"
-  d="M469.779,238.898H367.165v119.716h136.818v-85.512C503.983,254.212,488.669,238.898,469.779,238.898z"
-/>
-<path fill="#FFC850" d="M367.165,264.551h92.638c9.446,0,17.102,7.656,17.102,17.102v76.96h-109.74V264.551z"></path>
-<path  fill="#FFDC64" d="M435.574,136.284h-68.409v34.205h94.063v-8.551C461.228,147.769,449.742,136.284,435.574,136.284z"></path>
-<polygon  fill="#B4E6FF" points="469.779,238.898 452.676,170.489 367.165,170.489 367.165,238.898 "></polygon>
-<path  fill="#F1F4FB"  d="M469.779,273.102h34.205v34.205h-17.102c-9.446,0-17.102-7.656-17.102-17.102V273.102z"></path>
-<path  fill="#E1A546" d="M427.023,298.756c-25.772,0-48.194,14.265-59.858,35.317v24.541h127.676
+                />
+                <path
+                  fill="#FFDC64"
+                  d="M469.779,238.898H367.165v119.716h136.818v-85.512C503.983,254.212,488.669,238.898,469.779,238.898z"
+                />
+                <path fill="#FFC850" d="M367.165,264.551h92.638c9.446,0,17.102,7.656,17.102,17.102v76.96h-109.74V264.551z"></path>
+                <path fill="#FFDC64" d="M435.574,136.284h-68.409v34.205h94.063v-8.551C461.228,147.769,449.742,136.284,435.574,136.284z"></path>
+                <polygon fill="#B4E6FF" points="469.779,238.898 452.676,170.489 367.165,170.489 367.165,238.898 "></polygon>
+                <path fill="#F1F4FB" d="M469.779,273.102h34.205v34.205h-17.102c-9.446,0-17.102-7.656-17.102-17.102V273.102z"></path>
+                <path fill="#E1A546" d="M427.023,298.756c-25.772,0-48.194,14.265-59.858,35.317v24.541h127.676
 	C490.624,324.877,461.902,298.756,427.023,298.756z"></path>
-<path   fill="#FFC850" d="M476.904,320.412v38.202h17.937C493.005,343.925,486.518,330.686,476.904,320.412z"></path>
-<circle   fill="#5B5D6E" cx="427.023" cy="367.165" r="42.756"></circle>
-<path   fill="#9BD6FF" d="M401.37,196.142h57.72l-6.413-25.653h-85.511v68.409h25.653v-34.205
+                <path fill="#FFC850" d="M476.904,320.412v38.202h17.937C493.005,343.925,486.518,330.686,476.904,320.412z"></path>
+                <circle fill="#5B5D6E" cx="427.023" cy="367.165" r="42.756"></circle>
+                <path fill="#9BD6FF" d="M401.37,196.142h57.72l-6.413-25.653h-85.511v68.409h25.653v-34.205
 	C392.818,199.971,396.647,196.142,401.37,196.142z"></path>
-<path   fill="#A0D755" d="M144.835,298.756c-21.593,0-40.819,10.028-53.355,25.653H67.875H42.221v25.653
+                <path fill="#A0D755" d="M144.835,298.756c-21.593,0-40.819,10.028-53.355,25.653H67.875H42.221v25.653
 	c0,4.722,3.829,8.551,8.551,8.551h316.393v-34.205H198.19C185.654,308.784,166.428,298.756,144.835,298.756z"></path>
-<circle   fill="#5B5D6E" cx="144.835" cy="367.165" r="42.756"></circle>
-<path d="M476.158,231.363l-13.259-53.035c3.625-0.77,6.345-3.986,6.345-7.839v-8.551c0-18.566-15.105-33.67-33.67-33.67h-60.392
+                <circle fill="#5B5D6E" cx="144.835" cy="367.165" r="42.756"></circle>
+                <path d="M476.158,231.363l-13.259-53.035c3.625-0.77,6.345-3.986,6.345-7.839v-8.551c0-18.566-15.105-33.67-33.67-33.67h-60.392
 	V110.63c0-9.136-7.432-16.568-16.568-16.568H50.772c-9.136,0-16.568,7.432-16.568,16.568V256c0,4.427,3.589,8.017,8.017,8.017
 	s8.017-3.589,8.017-8.017V110.63c0-0.295,0.239-0.534,0.534-0.534h307.841c0.295,0,0.534,0.239,0.534,0.534v145.372
 	c0,4.427,3.589,8.017,8.017,8.017c4.427,0,8.017-3.589,8.017-8.017v-9.088h94.569c0.007,0,0.014,0.002,0.021,0.002
@@ -238,199 +419,295 @@ export default function Menu() {
 	c-19.155,0-34.739-15.583-34.739-34.739c0-19.156,15.584-34.739,34.739-34.739c19.155,0,34.739,15.583,34.739,34.739
 	C461.762,386.321,446.178,401.904,427.023,401.904z M486.881,299.29c-5.01,0-9.086-4.076-9.086-9.086v-9.086h18.171v18.171H486.881z
 	"></path>
-<path d="M144.835,350.597c-9.136,0-16.568,7.432-16.568,16.568c0,9.136,7.432,16.568,16.568,16.568
+                <path d="M144.835,350.597c-9.136,0-16.568,7.432-16.568,16.568c0,9.136,7.432,16.568,16.568,16.568
 	c9.136,0,16.568-7.432,16.568-16.568C161.403,358.029,153.971,350.597,144.835,350.597z"></path>
-<path d="M427.023,350.597c-9.136,0-16.568,7.432-16.568,16.568c0,9.136,7.432,16.568,16.568,16.568s16.568-7.432,16.568-16.568
+                <path d="M427.023,350.597c-9.136,0-16.568,7.432-16.568,16.568c0,9.136,7.432,16.568,16.568,16.568s16.568-7.432,16.568-16.568
 	C443.591,358.029,436.159,350.597,427.023,350.597z"></path>
-<path d="M205.228,324.409c0,4.427,3.589,8.017,8.017,8.017H332.96c4.427,0,8.017-3.589,8.017-8.017c0-4.427-3.589-8.017-8.017-8.017
+                <path d="M205.228,324.409c0,4.427,3.589,8.017,8.017,8.017H332.96c4.427,0,8.017-3.589,8.017-8.017c0-4.427-3.589-8.017-8.017-8.017
 	H213.244C208.817,316.392,205.228,319.982,205.228,324.409z"></path>
-<path d="M25.119,298.221h102.614c4.427,0,8.017-3.589,8.017-8.017c0-4.427-3.589-8.017-8.017-8.017H25.119
+                <path d="M25.119,298.221h102.614c4.427,0,8.017-3.589,8.017-8.017c0-4.427-3.589-8.017-8.017-8.017H25.119
 	c-4.427,0-8.017,3.589-8.017,8.017C17.102,294.632,20.692,298.221,25.119,298.221z"></path>
-<path d="M267.434,173.371l-71.292,71.291l-37.087-37.087c-3.131-3.131-8.207-3.131-11.337,0c-3.131,3.131-3.131,8.206,0,11.337
+                <path d="M267.434,173.371l-71.292,71.291l-37.087-37.087c-3.131-3.131-8.207-3.131-11.337,0c-3.131,3.131-3.131,8.206,0,11.337
 	l42.756,42.756c1.565,1.566,3.617,2.348,5.668,2.348s4.103-0.782,5.668-2.348l76.96-76.96c3.131-3.131,3.131-8.206,0-11.337
 	C275.641,170.241,270.564,170.241,267.434,173.371z"></path>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-<g>
-</g>
-</svg>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+                <g>
+                </g>
+              </svg>
             }
           />
         )}
 
 
-{can("returns.start_return") && (
-  <MenuButton
-    title="Devolucion"
-    route="/returns"
-    icon={
-      <svg
-        viewBox="0 0 512 512"
-        xmlns="http://www.w3.org/2000/svg"
-        style={{
-          width: "75px",
-          height: "75px"
-        }}
-      >
-        {/* =========================================
+        {(permissionsStatus === "checking" || can("returns.start_return")) && (
+          <MenuButton
+            title="Devolucion"
+            route={permissionsStatus === "ready" ? "/returns" : ""}
+            icon={
+              <svg
+                viewBox="0 0 512 512"
+                xmlns="http://www.w3.org/2000/svg"
+                style={{
+                  width: "75px",
+                  height: "75px"
+                }}
+              >
+                {/* =========================================
             FLECHA SUPERIOR
         ========================================= */}
-        <path
-          d="
+                <path
+                  d="
             M145 137
             C190 86 257 59 326 69
             C408 81 468 148 468 232
           "
-          fill="none"
-          stroke="#3693F8"
-          strokeWidth="30"
-          strokeLinecap="round"
-        />
+                  fill="none"
+                  stroke="#3693F8"
+                  strokeWidth="30"
+                  strokeLinecap="round"
+                />
 
-        {/* Punta flecha superior izquierda */}
-        <path
-          d="
+                {/* Punta flecha superior izquierda */}
+                <path
+                  d="
             M145 137
             L102 96
             L102 157
             L163 157
             Z
           "
-          fill="#3693F8"
-          stroke="#3693F8"
-          strokeLinejoin="round"
-        />
+                  fill="#3693F8"
+                  stroke="#3693F8"
+                  strokeLinejoin="round"
+                />
 
 
-        {/* =========================================
+                {/* =========================================
             FLECHA INFERIOR
         ========================================= */}
-        <path
-          d="
+                <path
+                  d="
             M367 375
             C321 426 254 451 185 440
             C104 427 45 360 45 278
           "
-          fill="none"
-          stroke="#3693F8"
-          strokeWidth="30"
-          strokeLinecap="round"
-        />
+                  fill="none"
+                  stroke="#3693F8"
+                  strokeWidth="30"
+                  strokeLinecap="round"
+                />
 
-        {/* Punta flecha inferior derecha */}
-        <path
-          d="
+                {/* Punta flecha inferior derecha */}
+                <path
+                  d="
             M367 375
             L410 416
             L410 355
             L349 355
             Z
           "
-          fill="#3693F8"
-          stroke="#3693F8"
-          strokeLinejoin="round"
-        />
+                  fill="#3693F8"
+                  stroke="#3693F8"
+                  strokeLinejoin="round"
+                />
 
 
-        {/* =========================================
+                {/* =========================================
             CAJA - CARA SUPERIOR
         ========================================= */}
-        <polygon
-          points="
+                <polygon
+                  points="
             256,167
             342,217
             256,268
             170,217
           "
-          fill="#FFA714"
-        />
+                  fill="#FFA714"
+                />
 
 
-        {/* =========================================
+                {/* =========================================
             CAJA - LADO IZQUIERDO
         ========================================= */}
-        <polygon
-          points="
+                <polygon
+                  points="
             170,217
             256,268
             256,369
             170,318
           "
-          fill="#FFD000"
-        />
+                  fill="#FFD000"
+                />
 
 
-        {/* =========================================
+                {/* =========================================
             CAJA - LADO DERECHO
         ========================================= */}
-        <polygon
-          points="
+                <polygon
+                  points="
             256,268
             342,217
             342,318
             256,369
           "
-          fill="#FFC107"
-        />
+                  fill="#FFC107"
+                />
 
 
-        {/* =========================================
+                {/* =========================================
             CINTA ROJA SUPERIOR
         ========================================= */}
-        <polygon
-          points="
+                <polygon
+                  points="
             231,182
             251,170
             337,220
             316,232
           "
-          fill="#FF3B3B"
-        />
+                  fill="#FF3B3B"
+                />
 
 
-        {/* =========================================
+                {/* =========================================
             CINTA ROJA FRONTAL
         ========================================= */}
-        <polygon
-          points="
+                <polygon
+                  points="
             231,182
             252,194
             252,265
             231,253
           "
-          fill="#FF3B3B"
-        />
-      </svg>
-    }
-  />
-)}
+                  fill="#FF3B3B"
+                />
+              </svg>
+            }
+          />
+        )}
 
+
+
+        {/* =====================================================
+        AJUSTES DEL SISTEMA
+        ===================================================== */}
+
+        {(permissionsStatus === "checking" || can("admin.view_module")) && (
+          <MenuButton
+            title="Ajustes"
+            route={permissionsStatus === "ready" ? "/settings" : ""}
+            icon={
+              <svg
+                viewBox="0 0 64 64"
+                xmlns="http://www.w3.org/2000/svg"
+                style={{
+                  width: "70px",
+                  height: "70px"
+                }}
+                aria-hidden="true"
+              >
+                <g
+                  stroke="#18212C"
+                  strokeWidth="1.7"
+                  strokeLinejoin="round"
+                >
+                  {/* ENGRANAJE PRINCIPAL */}
+                  <g transform="translate(24 25)">
+                    <path
+                      d="
+                M-4 -22 H4
+                L5.5 -16 L10 -14
+                L15.5 -17 L21 -11.5
+                L18 -6 L19 0
+                L24 3 V10
+                L17 11 L14 15
+                L15 21 L8 24
+                L4 19 L-2 19
+                L-7 24 L-14 21
+                L-13 15 L-17 11
+                L-23 10 V3
+                L-18 0 L-17 -6
+                L-20 -11.5 L-14.5 -17
+                L-9 -14 L-5.5 -16
+                Z
+              "
+                      fill="#64B5F6"
+                      transform="scale(.88)"
+                    />
+
+                    <circle
+                      r="11"
+                      fill="#258CDA"
+                    />
+
+                    <circle
+                      r="7.5"
+                      fill="#E4F2FF"
+                    />
+                  </g>
+
+                  {/* ENGRANAJE SECUNDARIO */}
+                  <g transform="translate(45 43)">
+                    <path
+                      d="
+                M-3 -17 H3
+                L4 -12 L8 -10
+                L13 -12 L17 -7
+                L14 -3 L14 3
+                L18 6 L15 12
+                L10 11 L6 14
+                L5 18 H-2
+                L-4 14 L-8 12
+                L-13 14 L-17 9
+                L-14 4 L-14 -2
+                L-18 -5 L-15 -11
+                L-9 -10 L-5 -13
+                Z
+              "
+                      fill="#FFC344"
+                    />
+
+                    <circle
+                      r="8.5"
+                      fill="#EFA923"
+                    />
+
+                    <circle
+                      r="5.5"
+                      fill="#FFF3BE"
+                    />
+                  </g>
+                </g>
+              </svg>
+            }
+          />
+        )}
       </div>
 
     </div>

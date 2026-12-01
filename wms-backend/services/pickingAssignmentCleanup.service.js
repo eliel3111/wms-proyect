@@ -1,334 +1,140 @@
 /**
- * ============================================================
- * PICKING ASSIGNMENT CLEANUP SERVICE
- * ============================================================
- *
- * Descripción:
- *
- * Recibe un pickingId y verifica todas las líneas de stock_move
- * relacionadas con ese picking.
- *
- * REGLAS:
- *
- * 1. Si existe al menos un stock_move cuyo estado NO sea
- *    "done" ni "cancel":
- *
- *      → El picking continúa asignado.
- *      → NO se elimina nada de picking_assignments.
- *
- * 2. Si TODAS las líneas de stock_move están:
- *
- *      "done"
- *      o
- *      "cancel"
- *
- *      → Se elimina la asignación del picking de:
- *
- *        picking_assignments
- *
- *      usando:
- *
- *        stock_picking_id = pickingId
- *
- * 3. Si el picking no tiene ningún stock_move:
- *
- *      → NO se elimina la asignación.
- *
- * Esto evita liberar accidentalmente un picking que todavía
- * no tiene movimientos creados.
- *
- * ============================================================
+ * Se ejecuta con el cliente de la transacción de closePicking.
+ * No inicia ni confirma una transacción propia.
  */
-
-
-export async function
-releasePickingAssignmentIfCompleted(
+export async function releasePickingAssignmentIfCompleted(
   client,
   pickingId
 ) {
+  console.log("🧹 CHECK PICKING ASSIGNMENT", { pickingId });
 
-  console.log(
-    "============================================================"
-  );
-
-  console.log(
-    "🧹 CHECK PICKING ASSIGNMENT"
-  );
-
-  console.log(
-    "📦 PICKING ID:",
-    pickingId
-  );
-
-  console.log(
-    "============================================================"
-  );
-
-
-  // ==========================================================
-  // 1. VALIDAR PICKING ID
-  // ==========================================================
-
-  const parsedPickingId =
-    Number(
-      pickingId
-    );
-
+  const parsedPickingId = Number(pickingId);
 
   if (
-    !Number.isInteger(
-      parsedPickingId
-    ) ||
+    !Number.isSafeInteger(parsedPickingId) ||
     parsedPickingId <= 0
   ) {
-
     return {
-      success:
-        false,
-
-      code:
-        "INVALID_PICKING_ID",
-
-      message:
-        "El pickingId no es válido.",
-
-      pickingId:
-        parsedPickingId
+      success: false,
+      code: "INVALID_PICKING_ID",
+      message: "El pickingId no es válido.",
+      pickingId: parsedPickingId,
     };
   }
 
-
-  if (
-    !client
-  ) {
-
+  if (!client || typeof client.query !== "function") {
     return {
-      success:
-        false,
-
-      code:
-        "DB_CLIENT_REQUIRED",
-
-      message:
-        "Se requiere un cliente de base de datos.",
-
-      pickingId:
-        parsedPickingId
+      success: false,
+      code: "DB_CLIENT_REQUIRED",
+      message: "Se requiere un cliente de base de datos.",
+      pickingId: parsedPickingId,
     };
   }
 
+  const movesResult = await client.query(
+    `
+    SELECT
+      COUNT(*)::int AS total_moves,
 
-  // ==========================================================
-  // 2. VERIFICAR STOCK_MOVES
-  // ==========================================================
-  //
-  // total_moves:
-  // todas las líneas del picking.
-  //
-  // pending_moves:
-  // cualquier línea que NO esté done/cancel.
-  //
-  // También consideramos state NULL como pendiente.
-  // ==========================================================
+      COUNT(*) FILTER (
+        WHERE state IS NULL
+           OR state NOT IN ('done', 'cancel')
+      )::int AS pending_moves
 
-  const movesResult =
-    await client.query(
-      `
-      SELECT
-
-        COUNT(*)::int AS total_moves,
-
-        COUNT(*) FILTER (
-          WHERE
-            state IS NULL
-            OR state NOT IN (
-              'done',
-              'cancel'
-            )
-        )::int AS pending_moves
-
-      FROM stock_move
-
-      WHERE picking_id = $1
-      `,
-      [
-        parsedPickingId
-      ]
-    );
-
-
-  const totalMoves =
-    Number(
-      movesResult.rows[0]?.total_moves ??
-      0
-    );
-
-
-  const pendingMoves =
-    Number(
-      movesResult.rows[0]?.pending_moves ??
-      0
-    );
-
-
-  console.log(
-    "📊 ESTADO STOCK_MOVES:",
-    {
-      pickingId:
-        parsedPickingId,
-
-      totalMoves,
-
-      pendingMoves
-    }
+    FROM stock_move
+    WHERE picking_id = $1
+    `,
+    [parsedPickingId]
   );
 
+  const totalMoves = Number(
+    movesResult.rows[0]?.total_moves ?? 0
+  );
 
-  // ==========================================================
-  // 3. NO EXISTEN STOCK_MOVES
-  // ==========================================================
-  //
-  // Por seguridad NO desasignamos.
-  // ==========================================================
+  const pendingMoves = Number(
+    movesResult.rows[0]?.pending_moves ?? 0
+  );
 
-  if (
-    totalMoves === 0
-  ) {
+  console.log("📊 ESTADO STOCK_MOVES:", {
+    pickingId: parsedPickingId,
+    totalMoves,
+    pendingMoves,
+  });
 
-    console.log(
-      "⚠️ El picking no tiene stock_move. Se mantiene asignado."
-    );
-
-
+  // Igual que antes: sin movimientos, sigue asignado.
+  if (totalMoves === 0) {
     return {
-      success:
-        true,
-
-      code:
-        "PICKING_HAS_NO_MOVES",
-
-      released:
-        false,
-
-      pickingId:
-        parsedPickingId,
-
-      totalMoves:
-        0,
-
-      pendingMoves:
-        0,
-
+      success: true,
+      code: "PICKING_HAS_NO_MOVES",
+      released: false,
+      pickingId: parsedPickingId,
+      totalMoves: 0,
+      pendingMoves: 0,
       message:
-        "El picking no tiene líneas en stock_move y se mantiene asignado."
+        "El picking no tiene líneas en stock_move y se mantiene asignado.",
     };
   }
 
-
-  // ==========================================================
-  // 4. TODAVÍA EXISTEN MOVES PENDIENTES
-  // ==========================================================
-
-  if (
-    pendingMoves > 0
-  ) {
-
-    console.log(
-      "⏳ El picking todavía tiene movimientos pendientes."
-    );
-
-
-    console.log(
-      "🔒 Se mantiene asignado."
-    );
-
-
+  // Igual que antes: con algún movimiento pendiente,
+  // sigue asignado.
+  if (pendingMoves > 0) {
     return {
-      success:
-        true,
-
-      code:
-        "PICKING_STILL_IN_PROGRESS",
-
-      released:
-        false,
-
-      pickingId:
-        parsedPickingId,
-
+      success: true,
+      code: "PICKING_STILL_IN_PROGRESS",
+      released: false,
+      pickingId: parsedPickingId,
       totalMoves,
-
       pendingMoves,
-
       message:
-        "El picking todavía tiene líneas pendientes y continúa asignado."
+        "El picking todavía tiene líneas pendientes y continúa asignado.",
     };
   }
 
-
-  // ==========================================================
-  // 5. TODAS LAS LÍNEAS ESTÁN DONE O CANCEL
-  // ==========================================================
-
-  console.log(
-    "✅ Todos los stock_move están done o cancel."
+  // Antes: DELETE de todas las asignaciones del pedido.
+  // Ahora: completar únicamente la asignación vigente.
+  const completedResult = await client.query(
+    `
+    UPDATE picking_assignments
+    SET state = 'completed',
+        completed_datetime = NOW()
+    WHERE stock_picking_id = $1
+      AND state = 'active'
+    RETURNING
+      id,
+      picker_id,
+      stock_picking_id,
+      state,
+      completed_datetime
+    `,
+    [parsedPickingId]
   );
 
+  const completedAssignments =
+    completedResult.rowCount ?? 0;
 
   console.log(
-    "🗑️ Eliminando picking_assignments..."
+    "✅ ASIGNACIONES COMPLETADAS:",
+    completedAssignments
   );
-
-
-  const deleteResult =
-    await client.query(
-      `
-      DELETE FROM picking_assignments
-
-      WHERE stock_picking_id = $1
-
-      RETURNING *
-      `,
-      [
-        parsedPickingId
-      ]
-    );
-
-
-  console.log(
-    "🗑️ ASIGNACIONES ELIMINADAS:",
-    deleteResult.rowCount
-  );
-
-
-  // ==========================================================
-  // 6. RESULTADO
-  // ==========================================================
 
   return {
-    success:
-      true,
-
-    code:
-      "PICKING_ASSIGNMENT_RELEASED",
-
-    released:
-      true,
-
-    pickingId:
-      parsedPickingId,
-
+    success: true,
+    code: "PICKING_ASSIGNMENT_RELEASED",
+    released: true,
+    pickingId: parsedPickingId,
     totalMoves,
+    pendingMoves: 0,
 
-    pendingMoves:
-      0,
+    completedAssignments,
 
-    deletedAssignments:
-      deleteResult.rowCount,
+    // Compatibilidad temporal con código que todavía lea
+    // el nombre antiguo. Representa filas liberadas;
+    // ya no se elimina ninguna.
+    deletedAssignments: completedAssignments,
 
     message:
-      deleteResult.rowCount > 0
-        ? "Todas las líneas están completadas o canceladas. El picking fue desasignado."
-        : "Todas las líneas están completadas o canceladas, pero el picking ya no tenía una asignación."
+      completedAssignments > 0
+        ? "Todas las líneas están completadas o canceladas. La asignación quedó completada."
+        : "Todas las líneas están completadas o canceladas, pero el picking ya no tenía una asignación activa.",
   };
 }

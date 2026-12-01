@@ -1,6 +1,12 @@
+//wms-backend/controllers/returnsController.js
 import db from "../db.js";
 import { getAdmCloudDispatchService } from "../integrations/admcloud/admcloud.conduce.js";
 import { getAdmCloudCreditInvoiceById } from "../integrations/admcloud/admcloud_inspeccion.js";
+import {
+  syncAdmCloudReturnAuthorization
+} from "../integrations/admcloud/admcloudReturnAuthorizationService.js";
+
+
 
 const UUID_PATTERN =
     /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -2892,730 +2898,1431 @@ export async function syncReturnDocumentLinesController(
     }
 }
 
-export async function updateReturnLineQuantity(
-    req,
-    res
-) {
 
-    const documentType =
-        normalizeDocumentType(
-            req.params.tipo
+
+
+// Pegar en returnsController.js, donde ya se importa db.
+export async function updateReturnLineQuantity(req, res) {
+  const tipo = String(req.params.tipo ?? "")
+    .trim()
+    .toUpperCase();
+
+  const guid = String(req.params.guid ?? "")
+    .trim()
+    .toLowerCase();
+
+  const lineId = String(req.params.lineId ?? "")
+    .trim();
+
+  const scannedCode = String(
+    req.body?.scanned_code ?? ""
+  )
+    .trim()
+    .toUpperCase();
+
+  const quantity = String(
+    req.body?.returned_quantity ?? ""
+  ).trim();
+
+  const uuidPattern =
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+  console.log("\n↩️ ===== CONFIRMAR DEVOLUCIÓN =====");
+  console.log("📥 Parámetros:", {
+    tipo,
+    guid,
+    lineId,
+    scannedCode,
+    quantity
+  });
+
+  if (
+    tipo !== "CONDUCE" &&
+    tipo !== "FACTURA"
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "El tipo debe ser CONDUCE o FACTURA."
+    });
+  }
+
+  if (
+    !uuidPattern.test(guid) ||
+    !/^[1-9]\d*$/.test(lineId)
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "GUID o ID de línea inválido."
+    });
+  }
+
+  if (!scannedCode) {
+    return res.status(400).json({
+      success: false,
+      message: "Debe confirmar el producto escaneado."
+    });
+  }
+
+  if (
+    !/^\d+(?:\.\d{1,4})?$/.test(quantity) ||
+    Number(quantity) > 99999999999999
+  ) {
+    return res.status(400).json({
+      success: false,
+      message: "Cantidad inválida: use hasta 4 decimales."
+    });
+  }
+
+  let client;
+  let transactionStarted = false;
+
+  try {
+    client = await db.connect();
+
+    await client.query("BEGIN");
+    transactionStarted = true;
+
+    const reject = async (status, message) => {
+      await client.query("ROLLBACK");
+      transactionStarted = false;
+
+      console.warn("↩️ ROLLBACK:", message);
+
+      return res.status(status).json({
+        success: false,
+        message
+      });
+    };
+
+    // Mismo bloqueo utilizado al generar la nota PDF.
+    await client.query(
+      `
+        SELECT pg_advisory_xact_lock(
+          hashtext('erp_inspection_lines'),
+          hashtext($1::text)
+        )
+      `,
+      [`${tipo}:${guid}`]
+    );
+
+    console.log(
+      "🔒 Bloqueo adquirido:",
+      `${tipo}:${guid}`
+    );
+
+    const current = await client.query(
+      `
+        SELECT
+          id,
+          erp_line_id,
+          erp_item_sku,
+          erp_quantity,
+          returned_quantity
+        FROM erp_inspection_lines
+        WHERE id = $1::bigint
+          AND document_type = $2
+          AND erp_document_id = $3::uuid
+        FOR UPDATE
+      `,
+      [lineId, tipo, guid]
+    );
+
+    if (current.rowCount !== 1) {
+      return await reject(
+        404,
+        "La línea no pertenece al documento indicado."
+      );
+    }
+
+    const currentLine = current.rows[0];
+
+    console.log(
+      "📦 Línea antes del cambio:",
+      currentLine
+    );
+
+    const sku = String(
+      currentLine.erp_item_sku ?? ""
+    )
+      .trim()
+      .toUpperCase();
+
+    if (sku !== scannedCode) {
+      return await reject(
+        409,
+        `El producto escaneado no corresponde a esta línea (${sku}).`
+      );
+    }
+
+    // Comparación NUMERIC en PostgreSQL para respetar
+    // exactamente los cuatro decimales.
+    const maximumCheck = await client.query(
+      `
+        SELECT
+          $1::numeric > $2::numeric
+            AS exceeds_maximum
+      `,
+      [quantity, currentLine.erp_quantity]
+    );
+
+    if (
+      currentLine.erp_quantity == null ||
+      maximumCheck.rows[0].exceeds_maximum
+    ) {
+      return await reject(
+        422,
+        `La cantidad devuelta no puede superar ${currentLine.erp_quantity}.`
+      );
+    }
+
+    // =====================================================
+    // IMPEDIR REDUCIR UNA DEVOLUCIÓN YA DOCUMENTADA
+    // =====================================================
+    if (tipo === "FACTURA") {
+      const noted = await client.query(
+        `
+          SELECT
+            COALESCE(
+              SUM(nl.note_quantity),
+              0
+            )::numeric AS documented_quantity,
+
+            $3::numeric < COALESCE(
+              SUM(nl.note_quantity),
+              0
+            )::numeric AS below_minimum
+
+          FROM erp_return_note_lines nl
+
+          JOIN erp_return_notes rn
+            ON rn.id = nl.note_id
+
+          WHERE rn.document_type = 'FACTURA'
+            AND rn.erp_document_id = $1::uuid
+            AND nl.erp_line_id = $2::uuid
+        `,
+        [
+          guid,
+          currentLine.erp_line_id,
+          quantity
+        ]
+      );
+
+      const {
+        documented_quantity,
+        below_minimum
+      } = noted.rows[0];
+
+      console.log(
+        "📄 Total ya documentado en notas:",
+        {
+          erp_line_id:
+            currentLine.erp_line_id,
+          documented_quantity,
+          requested_quantity:
+            quantity
+        }
+      );
+
+      if (below_minimum) {
+        return await reject(
+          409,
+          `No puede confirmar ${quantity}. Esta línea ya tiene ${documented_quantity} unidades en notas de devolución; ingrese una cantidad igual o mayor.`
         );
+      }
+    }
 
+    // La cantidad enviada reemplaza la anterior.
+    // No se suma automáticamente.
+    const updated = await client.query(
+      `
+        UPDATE erp_inspection_lines
+        SET
+          returned_quantity = $1::numeric,
+          updated_at = NOW()
+        WHERE id = $2::bigint
+          AND document_type = $3
+          AND erp_document_id = $4::uuid
+        RETURNING
+          id,
+          erp_line_id,
+          erp_item_id,
+          erp_item_sku,
+          erp_item_name,
+          erp_quantity,
+          completed_quantity,
+          returned_quantity,
+          inspection_status,
+          erp_uom_name,
+          erp_row_order
+      `,
+      [
+        quantity,
+        lineId,
+        tipo,
+        guid
+      ]
+    );
 
-    const documentGuid =
-        String(
-            req.params.guid ??
-            ""
-        )
-            .trim()
-            .toLowerCase();
-
-
-    const lineId =
-        String(
-            req.params.lineId ??
-            ""
-        ).trim();
-
-
-    const scannedCode =
-        String(
-            req.body?.scanned_code ??
-            ""
-        )
-            .trim()
-            .toUpperCase();
-
-
-    const quantity =
-        String(
-            req.body?.returned_quantity ??
-            ""
-        ).trim();
-
-
-    console.log("");
+    if (updated.rowCount !== 1) {
+      return await reject(
+        409,
+        "No se pudo actualizar la línea."
+      );
+    }
 
     console.log(
-        "↩️ ========================================"
+      "✅ Línea después del UPDATE:",
+      updated.rows[0]
+    );
+
+    const result = await client.query(
+      `
+        SELECT
+          COUNT(*)::integer AS total_lines,
+
+          COUNT(*) FILTER (
+            WHERE COALESCE(returned_quantity, 0) = 0
+          )::integer AS zero_lines,
+
+          COUNT(*) FILTER (
+            WHERE COALESCE(returned_quantity, 0) > 0
+          )::integer AS returned_lines,
+
+          COUNT(*) FILTER (
+            WHERE erp_quantity IS NOT NULL
+              AND COALESCE(returned_quantity, 0) = erp_quantity
+          )::integer AS completely_returned_lines,
+
+          COUNT(*) FILTER (
+            WHERE COALESCE(returned_quantity, 0) > 0
+              AND (
+                erp_quantity IS NULL
+                OR returned_quantity <> erp_quantity
+              )
+          )::integer AS partially_returned_lines,
+
+          COALESCE(
+            SUM(erp_quantity),
+            0
+          )::numeric AS total_document_quantity,
+
+          COALESCE(
+            SUM(returned_quantity),
+            0
+          )::numeric AS total_returned_quantity
+
+        FROM erp_inspection_lines
+        WHERE document_type = $1
+          AND erp_document_id = $2::uuid
+      `,
+      [tipo, guid]
+    );
+
+    const summary = result.rows[0];
+
+    const total = Number(
+      summary.total_lines
+    );
+
+    const zero = Number(
+      summary.zero_lines
+    );
+
+    const complete = Number(
+      summary.completely_returned_lines
+    );
+
+    const returnStatus =
+      total === 0 || zero === total
+        ? "DESPACHADO"
+        : complete === total
+          ? "COMPLETAMENTE DEVUELTO"
+          : "PARCIALMENTE DEVUELTO";
+
+    console.log("📊 Resumen:", summary);
+    console.log(
+      "🧮 Estado calculado:",
+      returnStatus
+    );
+
+    const headerTable =
+      tipo === "CONDUCE"
+        ? "erp_dispatches"
+        : "erp_invoices";
+
+    const previousHeader = await client.query(
+      `
+        SELECT
+          erp_id,
+          return_status
+        FROM ${headerTable}
+        WHERE erp_id = $1::uuid
+        FOR UPDATE
+      `,
+      [guid]
     );
 
     console.log(
-        "📦 CONFIRMANDO LÍNEA DE DEVOLUCIÓN"
+      "🏷️ Estado anterior:",
+      previousHeader.rows[0] ?? null
     );
 
-    console.log(
-        "📄 TIPO:",
-        documentType
+    const header = await client.query(
+      `
+        UPDATE ${headerTable}
+        SET
+          return_status = $1,
+          updated_at = NOW()
+        WHERE erp_id = $2::uuid
+        RETURNING
+          erp_id,
+          return_status
+      `,
+      [returnStatus, guid]
     );
 
-    console.log(
-        "🆔 GUID:",
-        documentGuid
-    );
+    if (header.rowCount !== 1) {
+      return await reject(
+        404,
+        "No se encontró el encabezado del documento."
+      );
+    }
 
     console.log(
-        "🆔 LINE ID:",
-        lineId
+      "✅ Encabezado después del UPDATE:",
+      header.rows[0]
     );
 
-    console.log(
-        "📡 ERP SKU:",
-        scannedCode
-    );
+    const row = updated.rows[0];
+
+    const line = {
+      ...row,
+      id: String(row.id),
+      sku: row.erp_item_sku,
+      description: row.erp_item_name,
+      quantity: Number(
+        row.erp_quantity ?? 0
+      ),
+      completed_quantity: Number(
+        row.completed_quantity ?? 0
+      ),
+      returned_quantity: Number(
+        row.returned_quantity ?? 0
+      )
+    };
+
+    await client.query("COMMIT");
+    transactionStarted = false;
 
     console.log(
-        "🔢 CANTIDAD DEVUELTA:",
+      "🟢 COMMIT: línea y encabezado guardados",
+      {
+        lineId: line.id,
+        returned_quantity:
+          line.returned_quantity,
+        erp_id: guid,
+        return_status:
+          returnStatus
+      }
+    );
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "Cantidad devuelta guardada correctamente.",
+      warning: null,
+      line,
+      return_status: returnStatus,
+      return_summary: {
+        ...summary,
+        return_status: returnStatus
+      }
+    });
+  } catch (error) {
+    if (client && transactionStarted) {
+      try {
+        await client.query("ROLLBACK");
+
+        console.warn(
+          "↩️ ROLLBACK ejecutado; no se guardaron cambios."
+        );
+      } catch (rollbackError) {
+        console.error(
+          "Error en ROLLBACK:",
+          rollbackError
+        );
+      }
+    }
+
+    console.error(
+      "❌ Error al guardar la devolución:",
+      error
+    );
+
+    console.error(
+      "📄 Contexto:",
+      {
+        tipo,
+        guid,
+        lineId,
         quantity
+      }
+    );
+
+    return res.status(500).json({
+      success: false,
+      message:
+        "No se pudo guardar la devolución."
+    });
+  } finally {
+    client?.release();
+  }
+}
+
+
+
+async function rollbackAndRespond(
+  client,
+  res,
+  status,
+  message
+) {
+  await client.query("ROLLBACK");
+
+  console.warn(
+    "↩️ ROLLBACK por validación:",
+    {
+      status,
+      message
+    }
+  );
+
+  return res.status(status).json({
+    success: false,
+    message
+  });
+}
+
+
+
+// GET /api/inspection/search?q=texto
+export async function searchInspectionDocuments(req, res) {
+  console.log("");
+  console.log("======================================================");
+  console.log("🔎 SEARCH DOCUMENTS - RETURN STATUS");
+  console.log("======================================================");
+
+  try {
+    const search = String(req.query.q ?? "").trim();
+
+    console.log("🔎 SEARCH VALUE:", search);
+
+    if (!search) {
+      return res.status(400).json({
+        success: false,
+        message: "Debe proporcionar un valor de búsqueda."
+      });
+    }
+
+    const searchValue = `%${search}%`;
+
+    // ========================================================
+    // CONDUCES
+    // ========================================================
+    const dispatchesResult = await db.query(
+      `
+        SELECT
+          id,
+          erp_id,
+          erp_numero,
+          erp_fecha,
+          erp_cliente,
+          erp_ubicacion,
+          erp_referencia,
+          return_status
+        FROM erp_dispatches
+        WHERE erp_numero ILIKE $1
+           OR erp_referencia ILIKE $1
+           OR erp_cliente ILIKE $1
+        ORDER BY
+          erp_fecha DESC NULLS LAST,
+          id DESC
+        LIMIT 10
+      `,
+      [searchValue]
     );
 
     console.log(
-        "↩️ ========================================"
+      "🚚 CONDUCES ENCONTRADOS:",
+      dispatchesResult.rows.length
     );
 
+    // ========================================================
+    // FACTURAS
+    // ========================================================
+    const invoicesResult = await db.query(
+      `
+        SELECT
+          id,
+          erp_id,
+          erp_numero,
+          erp_fecha,
+          erp_cliente,
+          erp_ubicacion,
+          erp_referencia,
+          return_status
+        FROM erp_invoices
+        WHERE erp_numero ILIKE $1
+           OR erp_referencia ILIKE $1
+           OR erp_cliente ILIKE $1
+        ORDER BY
+          erp_fecha DESC NULLS LAST,
+          id DESC
+        LIMIT 10
+      `,
+      [searchValue]
+    );
 
-    if (
-        !documentType
-    ) {
+    console.log(
+      "🧾 FACTURAS ENCONTRADAS:",
+      invoicesResult.rows.length
+    );
 
-        return res
-            .status(
-                400
-            )
-            .json({
+    // ========================================================
+    // NORMALIZAR CONDUCES
+    // ========================================================
+    const dispatches = dispatchesResult.rows.map(row => ({
+      id: row.id,
+      erp_id: row.erp_id,
+      tipo: "CONDUCE",
+      numero: row.erp_numero || "-",
+      fecha: row.erp_fecha || null,
+      cliente: row.erp_cliente || "-",
+      ubicacion: row.erp_ubicacion || "-",
+      erp_referencia: row.erp_referencia || "-",
+      return_status: row.return_status || "DESPACHADO"
+    }));
 
-                success:
-                    false,
+    // ========================================================
+    // NORMALIZAR FACTURAS
+    // ========================================================
+    const invoices = invoicesResult.rows.map(row => ({
+      id: row.id,
+      erp_id: row.erp_id,
+      tipo: "FACTURA",
+      numero: row.erp_numero || "-",
+      fecha: row.erp_fecha || null,
+      cliente: row.erp_cliente || "-",
+      ubicacion: row.erp_ubicacion || "-",
+      erp_referencia: row.erp_referencia || "-",
+      return_status: row.return_status || "DESPACHADO"
+    }));
 
-                message:
-                    "El tipo de documento debe ser CONDUCE o FACTURA."
+    const documents = [
+      ...dispatches,
+      ...invoices
+    ];
 
-            });
-    }
+    console.log("📦 TOTAL RESULTADOS:", documents.length);
+    console.log(
+      "🏷️ ESTADOS DEVOLUCIÓN:",
+      documents.map(document => ({
+        tipo: document.tipo,
+        numero: document.numero,
+        return_status: document.return_status
+      }))
+    );
+
+    return res.status(200).json({
+      success: true,
+      search,
+      data: {
+        dispatches,
+        invoices,
+        documents,
+        totals: {
+          dispatches: dispatches.length,
+          invoices: invoices.length,
+          documents: documents.length
+        }
+      }
+    });
+  } catch (error) {
+    console.error(
+      "❌ ERROR SEARCH DOCUMENTS:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message: "No se pudieron buscar los documentos.",
+      error: error.message
+    });
+  }
+}
 
 
-    if (
-        !UUID_PATTERN.test(
-            documentGuid
+
+
+
+
+
+
+
+
+
+
+
+
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+const QUANTITY = /^\d+(?:\.\d{1,4})?$/;
+
+const units = value => Math.round(Number(value) * 10000);
+
+const unwrap = value =>
+  value?.data?.Items
+    ? value.data
+    : value?.Items
+      ? value
+      : value?.data?.data?.Items
+        ? value.data.data
+        : null;
+
+const guidFrom = value => {
+  if (typeof value === "string" && UUID.test(value)) return value;
+
+  for (const item of [
+    value?.ID,
+    value?.id,
+    value?.data?.ID,
+    value?.data?.id,
+    value?.data
+  ]) {
+    if (typeof item === "string" && UUID.test(item)) return item;
+  }
+
+  return null;
+};
+
+const jsonError = (res, status, title, message) =>
+  res.status(status).json({ success: false, title, message });
+
+// PATCH /api/returns/:tipo/:guid/lines/:lineId/credit-note
+export async function createInvoiceReturnCreditNoteController(req, res) {
+  console.log("🧾 CREAR NOTA DE CRÉDITO", {
+    url: req.originalUrl,
+    params: req.params,
+    body: req.body
+  });
+
+  const tipo = String(req.params.tipo ?? "").trim().toUpperCase();
+  const guid = String(req.params.guid ?? "").trim().toLowerCase();
+  const lineId = String(req.params.lineId ?? "").trim();
+  const code = String(req.body?.scanned_code ?? "")
+    .trim()
+    .toUpperCase();
+  const input = String(req.body?.returned_quantity ?? "").trim();
+
+  if (tipo === "CONDUCE") {
+    return jsonError(
+      res,
+      422,
+      "Devolución de conduce no disponible",
+      "Por ahora solo se procesan devoluciones de facturas."
+    );
+  }
+
+  if (
+    tipo !== "FACTURA" ||
+    !UUID.test(guid) ||
+    !/^[1-9]\d*$/.test(lineId)
+  ) {
+    return jsonError(
+      res,
+      400,
+      "Solicitud inválida",
+      "Tipo, GUID o ID de línea inválido."
+    );
+  }
+
+  if (
+    !code ||
+    !QUANTITY.test(input) ||
+    Number(input) > 99999999999999
+  ) {
+    return jsonError(
+      res,
+      400,
+      "Solicitud inválida",
+      "Debe confirmar el SKU y una cantidad válida de hasta cuatro decimales."
+    );
+  }
+
+  let client;
+  let tx = false;
+  let operationId;
+  let noteId;
+
+  try {
+    client = await db.connect();
+    await client.query("BEGIN");
+    tx = true;
+
+    await client.query(
+      `
+        SELECT pg_advisory_xact_lock(
+          hashtext('return_credit_note'),
+          hashtext($1::text)
         )
-    ) {
+      `,
+      [guid]
+    );
 
-        return res
-            .status(
-                400
-            )
-            .json({
+    const header = await client.query(
+      `
+        SELECT
+          erp_id,
+          erp_cliente_id,
+          erp_ubicacion_id,
+          erp_numero,
+          erp_anulado,
+          erp_raw_data
+        FROM erp_invoices
+        WHERE erp_id = $1::uuid
+        FOR UPDATE
+      `,
+      [guid]
+    );
 
-                success:
-                    false,
+    if (!header.rowCount || header.rows[0].erp_anulado) {
+      await client.query("ROLLBACK");
+      tx = false;
 
-                message:
-                    "El GUID del documento es inválido."
-
-            });
+      return jsonError(
+        res,
+        404,
+        "Factura no disponible",
+        "La factura no existe o fue anulada."
+      );
     }
 
+    const rowResult = await client.query(
+      `
+        SELECT
+          id,
+          erp_line_id,
+          erp_item_id,
+          erp_item_sku,
+          erp_quantity,
+          returned_quantity
+        FROM erp_inspection_lines
+        WHERE id = $1::bigint
+          AND document_type = 'FACTURA'
+          AND erp_document_id = $2::uuid
+        FOR UPDATE
+      `,
+      [lineId, guid]
+    );
+
+    if (!rowResult.rowCount) {
+      await client.query("ROLLBACK");
+      tx = false;
+
+      return jsonError(
+        res,
+        404,
+        "Línea no encontrada",
+        "La línea no pertenece a esta factura."
+      );
+    }
+
+    const row = rowResult.rows[0];
 
     if (
-        !/^[1-9]\d*$/.test(
-            lineId
+      String(row.erp_item_sku ?? "").trim().toUpperCase() !== code
+    ) {
+      await client.query("ROLLBACK");
+      tx = false;
+
+      return jsonError(
+        res,
+        409,
+        "Producto incorrecto",
+        "El SKU escaneado no coincide con la línea."
+      );
+    }
+
+    const desired = units(input);
+    const maximum = units(row.erp_quantity);
+
+    if (
+      !Number.isSafeInteger(desired) ||
+      !Number.isSafeInteger(maximum) ||
+      desired > maximum
+    ) {
+      await client.query("ROLLBACK");
+      tx = false;
+
+      return jsonError(
+        res,
+        422,
+        "Cantidad inválida",
+        `La cantidad devuelta no puede superar ${row.erp_quantity}.`
+      );
+    }
+
+    const ledger = await client.query(
+      `
+        SELECT status, quantity
+        FROM erp_return_completed_lines
+        WHERE document_type = 'FACTURA'
+          AND erp_document_id = $1::uuid
+          AND inspection_line_id = $2::bigint
+      `,
+      [guid, lineId]
+    );
+
+    if (
+      ledger.rows.some(
+        item =>
+          item.status === "PENDING" ||
+          item.status === "UNCERTAIN"
+      )
+    ) {
+      await client.query("ROLLBACK");
+      tx = false;
+
+      return jsonError(
+        res,
+        409,
+        "Nota pendiente de verificación",
+        "Hay una nota en proceso o con resultado incierto. Verifícala antes de reintentar."
+      );
+    }
+
+    const credited = ledger.rows
+      .filter(item => item.status === "CONFIRMED")
+      .reduce(
+        (total, item) => total + units(item.quantity),
+        0
+      );
+
+    if (units(row.returned_quantity) !== desired) {
+      await client.query("ROLLBACK");
+      tx = false;
+
+      return jsonError(
+        res,
+        409,
+        "Historial sin conciliar",
+        "La cantidad local no coincide con las notas confirmadas. Concilia la línea antes de crear otra nota."
+      );
+    }
+
+    if (desired < credited) {
+      await client.query("ROLLBACK");
+      tx = false;
+
+      return jsonError(
+        res,
+        409,
+        "Cantidad menor que la acreditada",
+        "No se puede reducir una nota de crédito ya emitida desde este endpoint."
+      );
+    }
+
+    if (desired === credited) {
+      await client.query("COMMIT");
+      tx = false;
+
+      return res.status(200).json({
+        success: true,
+        message: "Esta cantidad ya está acreditada.",
+        new_quantity: 0,
+        returned_quantity: credited / 10000
+      });
+    }
+
+    if (
+      !UUID.test(String(row.erp_line_id ?? "")) ||
+      !UUID.test(String(row.erp_item_id ?? ""))
+    ) {
+      await client.query("ROLLBACK");
+      tx = false;
+
+      return jsonError(
+        res,
+        422,
+        "Datos incompletos",
+        "Falta el ID ERP de la línea o del artículo."
+      );
+    }
+
+    const created = await client.query(
+      `
+        INSERT INTO erp_return_completed_lines (
+          document_type,
+          erp_document_id,
+          inspection_line_id,
+          erp_line_id,
+          quantity,
+          requested_total,
+          status
         )
-    ) {
-
-        return res
-            .status(
-                400
-            )
-            .json({
-
-                success:
-                    false,
-
-                message:
-                    "El ID de la línea es inválido."
-
-            });
-    }
-
-
-    if (
-        !scannedCode
-    ) {
-
-        return res
-            .status(
-                400
-            )
-            .json({
-
-                success:
-                    false,
-
-                message:
-                    "Debe escanear y confirmar el producto antes de guardar la devolución."
-
-            });
-    }
-
-
-    if (
-        !/^\d+(?:\.\d{1,4})?$/.test(
-            quantity
-        ) ||
-
-        Number(
-            quantity
-        ) >
-        99999999999999
-    ) {
-
-        return res
-            .status(
-                400
-            )
-            .json({
-
-                success:
-                    false,
-
-                message:
-                    "La cantidad devuelta debe ser mayor o igual a cero y tener máximo 4 decimales."
-
-            });
-    }
-
-
-    const returnedQuantity =
-        Number(
-            quantity
-        );
-
-
-    if (
-        !Number.isFinite(
-            returnedQuantity
+        VALUES (
+          'FACTURA',
+          $1::uuid,
+          $2::bigint,
+          $3::uuid,
+          $4::numeric,
+          $5::numeric,
+          'PENDING'
         )
-    ) {
+        RETURNING id
+      `,
+      [
+        guid,
+        lineId,
+        row.erp_line_id,
+        (desired - credited) / 10000,
+        desired / 10000
+      ]
+    );
 
-        return res
-            .status(
-                400
-            )
-            .json({
+    operationId = created.rows[0].id;
 
-                success:
-                    false,
+    await client.query("COMMIT");
+    tx = false;
 
-                message:
-                    "La cantidad devuelta es inválida."
+    const remoteResponse = await admcloudClient.get(
+      `/CreditInvoices/${guid}`
+    );
 
-            });
+    const remote = unwrap(remoteResponse.data);
+
+    if (!remote || remote.Void === true) {
+      throw new Error(
+        "No se pudo consultar la factura original en AdmCloud."
+      );
     }
 
-
-    let client =
-        null;
-
-
-    let transactionStarted =
-        false;
-
-
-    try {
-
-
-        client =
-            await db.connect();
-
-
-        await client.query(
-            "BEGIN"
-        );
-
-
-        transactionStarted =
-            true;
-
-
-        await client.query(
-            `
-                SELECT pg_advisory_xact_lock(
-
-                    hashtext(
-                        'erp_inspection_lines'
-                    ),
-
-                    hashtext(
-                        $1::text
-                    )
-
-                )
-            `,
-            [
-                `${documentType}:${documentGuid}`
-            ]
-        );
-
-
-        console.log(
-            "🔒 BLOQUEO DE DEVOLUCIÓN ADQUIRIDO"
-        );
-
-
-        const currentResult =
-            await client.query(
-                `
-                    SELECT
-
-                        id,
-
-                        document_type,
-
-                        erp_document_id,
-
-                        erp_line_id,
-
-                        erp_item_id,
-
-                        erp_item_sku,
-
-                        erp_item_name,
-
-                        erp_quantity,
-
-                        completed_quantity,
-
-                        inspected_quantity,
-
-                        returned_quantity,
-
-                        inspection_status,
-
-                        erp_uom_name,
-
-                        erp_row_order
-
-
-                    FROM erp_inspection_lines
-
-
-                    WHERE id =
-                        $1::bigint
-
-
-                      AND document_type =
-                        $2
-
-
-                      AND erp_document_id =
-                        $3::uuid
-
-
-                    FOR UPDATE
-                `,
-                [
-                    lineId,
-                    documentType,
-                    documentGuid
-                ]
-            );
-
-
-        if (
-            currentResult.rowCount !==
-            1
-        ) {
-
-            const error =
-                new Error(
-                    "La línea no existe o no pertenece al documento indicado."
-                );
-
-
-            error.httpStatus =
-                404;
-
-
-            throw error;
-        }
-
-
-        const currentLine =
-            currentResult.rows[0];
-
-
-        const databaseSku =
-            String(
-                currentLine.erp_item_sku ??
-                ""
-            )
-                .trim()
-                .toUpperCase();
-
-
-        if (
-            databaseSku !==
-            scannedCode
-        ) {
-
-            const error =
-                new Error(
-                    `El producto escaneado ${scannedCode} ` +
-                    "no corresponde a la línea seleccionada " +
-                    `(${databaseSku}).`
-                );
-
-
-            error.httpStatus =
-                409;
-
-
-            throw error;
-        }
-
-
-        const documentQuantity =
-            Number(
-                currentLine.erp_quantity ??
-                0
-            );
-
-
-        const warning =
-            returnedQuantity >
-            documentQuantity
-
-                ? (
-                    "La cantidad devuelta supera " +
-                    "la cantidad original del documento."
-                )
-
-                : null;
-
-
-        const result =
-            await client.query(
-                `
-                    UPDATE erp_inspection_lines
-
-
-                    SET
-
-                        returned_quantity =
-                            $1::numeric,
-
-                        updated_at =
-                            NOW()
-
-
-                    WHERE id =
-                        $2::bigint
-
-
-                      AND document_type =
-                        $3
-
-
-                      AND erp_document_id =
-                        $4::uuid
-
-
-                      AND UPPER(
-                            BTRIM(
-                                COALESCE(
-                                    erp_item_sku,
-                                    ''
-                                )
-                            )
-                          ) =
-                          $5
-
-
-                    RETURNING
-
-                        ${LINE_COLUMNS_SQL}
-                `,
-                [
-                    quantity,
-                    lineId,
-                    documentType,
-                    documentGuid,
-                    scannedCode
-                ]
-            );
-
-
-        if (
-            result.rowCount !==
-            1
-        ) {
-
-            const error =
-                new Error(
-                    "El producto escaneado no corresponde " +
-                    "a la línea seleccionada o la línea " +
-                    "no pertenece a este documento."
-                );
-
-
-            error.httpStatus =
-                409;
-
-
-            throw error;
-        }
-
-
-        const returnSummary =
-            await recalculateReturnDocumentStatus(
-                client,
-                documentType,
-                documentGuid
-            );
-
-
-        const line =
-            mapLineForFrontend(
-                result.rows[0]
-            );
-
-
-        await client.query(
-            "COMMIT"
-        );
-
-
-        transactionStarted =
-            false;
-
-
-        console.log("");
-
-        console.log(
-            "🟩 ========================================"
-        );
-
-        console.log(
-            "✅ DEVOLUCIÓN GUARDADA CORRECTAMENTE"
-        );
-
-        console.log(
-            "📄 DOCUMENTO:",
-            documentGuid
-        );
-
-        console.log(
-            "📄 TIPO:",
-            documentType
-        );
-
-        console.log(
-            "📦 SKU:",
-            line.sku
-        );
-
-        console.log(
-            "🔢 CANTIDAD DOCUMENTO:",
-            line.quantity
-        );
-
-        console.log(
-            "↩️ CANTIDAD DEVUELTA:",
-            line.returned_quantity
-        );
-
-        console.log(
-            "🏷️ ESTADO DEVOLUCIÓN:",
-            returnSummary.return_status
-        );
-
-        console.log(
-            "📦 TOTAL LÍNEAS:",
-            returnSummary.total_lines
-        );
-
-        console.log(
-            "↩️ LÍNEAS CON DEVOLUCIÓN:",
-            returnSummary.returned_lines
-        );
-
-        console.log(
-            "✅ LÍNEAS COMPLETAMENTE DEVUELTAS:",
-            returnSummary.completely_returned_lines
-        );
-
-        console.log(
-            "📊 TOTAL CANTIDAD DOCUMENTO:",
-            returnSummary.total_document_quantity
-        );
-
-        console.log(
-            "📊 TOTAL CANTIDAD DEVUELTA:",
-            returnSummary.total_returned_quantity
-        );
-
-
-        if (
-            warning
-        ) {
-
-            console.log(
-                "⚠️ WARNING:",
-                warning
-            );
-        }
-
-
-        console.log(
-            "🟩 ========================================"
-        );
-
-
-        return res
-            .status(
-                200
-            )
-            .json({
-
-                success:
-                    true,
-
-
-                message:
-                    "Cantidad devuelta guardada correctamente.",
-
-
-                warning,
-
-
-                line,
-
-
-                return_status:
-                    returnSummary.return_status,
-
-
-                return_summary:
-                    returnSummary
-
-            });
-
-
-    } catch (
-        error
+    const matching = remote.Items.filter(
+      item =>
+        String(item.ID ?? "").toLowerCase() ===
+        String(row.erp_line_id).toLowerCase()
+    );
+
+    if (
+      matching.length !== 1 ||
+      String(matching[0].ItemID ?? "").toLowerCase() !==
+        String(row.erp_item_id).toLowerCase()
     ) {
-
-
-        if (
-            client &&
-            transactionStarted
-        ) {
-
-            try {
-
-
-                await client.query(
-                    "ROLLBACK"
-                );
-
-
-                console.log(
-                    "↩️ TRANSACCIÓN DE DEVOLUCIÓN REVERTIDA"
-                );
-
-
-            } catch (
-                rollbackError
-            ) {
-
-
-                console.error(
-                    "❌ ERROR AL REVERTIR DEVOLUCIÓN:",
-                    rollbackError
-                );
-            }
-        }
-
-
-        console.log("");
-
-        console.log(
-            "🟥 ========================================"
-        );
-
-        console.log(
-            "❌ ERROR GUARDANDO DEVOLUCIÓN"
-        );
-
-        console.log(
-            "📄 MENSAJE:",
-            error.message
-        );
-
-        console.log(
-            "🗄️ PG CODE:",
-            error.code ??
-            null
-        );
-
-        console.log(
-            "🗄️ PG DETAIL:",
-            error.detail ??
-            null
-        );
-
-        console.log(
-            "🟥 ========================================"
-        );
-
-
-        const status =
-            [
-                404,
-                409
-            ].includes(
-                error.httpStatus
-            )
-
-                ? error.httpStatus
-
-                : 500;
-
-
-        return res
-            .status(
-                status
-            )
-            .json({
-
-                success:
-                    false,
-
-
-                message:
-
-                    status === 500
-
-                        ? (
-                            "No se pudo guardar la cantidad " +
-                            "ni actualizar el estado de devolución."
-                        )
-
-                        : error.message
-
-            });
-
-
-    } finally {
-
-
-        if (
-            client
-        ) {
-
-            client.release();
-
-        }
+      throw new Error(
+        "La línea de la factura ERP no coincide exactamente con la línea local."
+      );
     }
+
+    const item = matching[0];
+
+    if (
+      item.Price == null ||
+      !Number.isFinite(Number(item.Price)) ||
+      !item.UOMID ||
+      !remote.CurrencyID ||
+      !remote.RelationshipID ||
+      !remote.LocationID
+    ) {
+      throw new Error(
+        "La factura ERP no tiene precio, unidad, moneda, cliente o ubicación para crear la nota."
+      );
+    }
+
+    const reference = `WMS-CREDIT-${operationId}`;
+
+    const dateParts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/Santo_Domingo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit"
+      })
+        .formatToParts(new Date())
+        .map(part => [part.type, part.value])
+    );
+
+    const payload = {
+      DocDate:
+        `${dateParts.year}-${dateParts.month}-${dateParts.day}`,
+      Reference: reference,
+      InvoiceID: guid,
+      RelationshipID: remote.RelationshipID,
+      LocationID: remote.LocationID,
+      CurrencyID: remote.CurrencyID,
+      ExchangeRate: Number(remote.ExchangeRate) || 1,
+      Items: [
+        {
+          ItemID: item.ItemID,
+          UOMID: item.UOMID,
+          Quantity: (desired - credited) / 10000,
+          Price: Number(item.Price),
+          DiscountPercent: Number(
+            item.DiscountPercent ?? 0
+          ),
+          ...(item.TaxScheduleID
+            ? { TaxScheduleID: item.TaxScheduleID }
+            : {}),
+          SourceTransactionID: guid,
+          SourceRowID: row.erp_line_id
+        }
+      ]
+    };
+
+    if (remote.SubsidiaryID) {
+      payload.SubsidiaryID = remote.SubsidiaryID;
+    }
+
+    console.log("☁️ Creando nota de crédito:", {
+      operationId,
+      guid,
+      lineId,
+      quantity: payload.Items[0].Quantity,
+      reference
+    });
+
+    const response = await admcloudClient.post(
+      "/CustomerCreditNotes",
+      payload
+    );
+
+    if (response.data?.success === false) {
+      throw new Error(
+        response.data.message ||
+          "AdmCloud rechazó la nota."
+      );
+    }
+
+    noteId = guidFrom(response.data);
+
+    if (!noteId) {
+      throw new Error(
+        "AdmCloud respondió sin GUID de la nota de crédito."
+      );
+    }
+
+    await client.query("BEGIN");
+    tx = true;
+
+    await client.query(
+      `
+        SELECT pg_advisory_xact_lock(
+          hashtext('return_credit_note'),
+          hashtext($1::text)
+        )
+      `,
+      [guid]
+    );
+
+    const saved = await client.query(
+      `
+        UPDATE erp_return_completed_lines
+        SET
+          status = 'CONFIRMED',
+          credit_note_erp_id = $2::uuid,
+          reference = $3,
+          updated_at = NOW()
+        WHERE id = $1
+          AND status = 'PENDING'
+        RETURNING id
+      `,
+      [operationId, noteId, reference]
+    );
+
+    if (saved.rowCount !== 1) {
+      throw new Error(
+        "El registro local de la nota cambió inesperadamente."
+      );
+    }
+
+    const updated = await client.query(
+      `
+        UPDATE erp_inspection_lines
+        SET
+          returned_quantity = $1::numeric,
+          updated_at = NOW()
+        WHERE id = $2::bigint
+          AND document_type = 'FACTURA'
+          AND erp_document_id = $3::uuid
+        RETURNING *
+      `,
+      [desired / 10000, lineId, guid]
+    );
+
+    const stats = await client.query(
+      `
+        SELECT
+          COUNT(*)::integer AS total,
+          COUNT(*) FILTER (
+            WHERE COALESCE(returned_quantity, 0) = 0
+          )::integer AS zeros,
+          COUNT(*) FILTER (
+            WHERE returned_quantity = erp_quantity
+          )::integer AS complete
+        FROM erp_inspection_lines
+        WHERE document_type = 'FACTURA'
+          AND erp_document_id = $1::uuid
+      `,
+      [guid]
+    );
+
+    const { total, zeros, complete } = stats.rows[0];
+
+    const returnStatus =
+      zeros === total
+        ? "DESPACHADO"
+        : complete === total
+          ? "COMPLETAMENTE DEVUELTO"
+          : "PARCIALMENTE DEVUELTO";
+
+    await client.query(
+      `
+        UPDATE erp_invoices
+        SET
+          return_status = $1,
+          updated_at = NOW()
+        WHERE erp_id = $2::uuid
+      `,
+      [returnStatus, guid]
+    );
+
+    await client.query("COMMIT");
+    tx = false;
+
+    const savedLine = updated.rows[0];
+
+    const line = {
+      ...savedLine,
+      id: String(savedLine.id),
+      sku: savedLine.erp_item_sku,
+      description: savedLine.erp_item_name,
+      quantity: Number(savedLine.erp_quantity ?? 0),
+      completed_quantity: Number(
+        savedLine.completed_quantity ?? 0
+      ),
+      returned_quantity: Number(
+        savedLine.returned_quantity ?? 0
+      )
+    };
+
+    return res.status(200).json({
+      success: true,
+      message:
+        "Nota de crédito creada y devolución guardada.",
+      credit_note_erp_id: noteId,
+      credited_now: (desired - credited) / 10000,
+      line,
+      return_status: returnStatus
+    });
+  } catch (error) {
+    if (tx) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        console.error("ROLLBACK:", rollbackError);
+      }
+    }
+
+    if (operationId) {
+      try {
+        await client.query(
+          `
+            UPDATE erp_return_completed_lines
+            SET
+              status = 'UNCERTAIN',
+              credit_note_erp_id = COALESCE(
+                $2::uuid,
+                credit_note_erp_id
+              ),
+              last_error = $3,
+              updated_at = NOW()
+            WHERE id = $1
+              AND status = 'PENDING'
+          `,
+          [
+            operationId,
+            noteId,
+            String(error.message).slice(0, 500)
+          ]
+        );
+      } catch (trackingError) {
+        console.error(
+          "No se pudo registrar operación incierta:",
+          trackingError
+        );
+      }
+    }
+
+    console.error("❌ Error devolución:", {
+      guid,
+      lineId,
+      operationId,
+      noteId,
+      error
+    });
+
+    return jsonError(
+      res,
+      operationId ? 502 : 500,
+      operationId
+        ? "Nota pendiente de verificación"
+        : "Error de devolución",
+      operationId
+        ? "No se confirmó el resultado en AdmCloud. Comprueba la nota antes de reintentar."
+        : "No se pudo iniciar la devolución."
+    );
+  } finally {
+    client?.release();
+  }
+}
+
+// GET /api/returns/recent-notes
+export async function getRecentReturnNotesController(req, res) {
+  try {
+    const result = await db.query(`
+      WITH latest_note_per_document AS (
+        SELECT DISTINCT ON (
+          document_type,
+          erp_document_id
+        )
+          id,
+          document_type,
+          erp_document_id,
+          erp_document_number,
+          customer_name,
+          location_name,
+          created_at,
+          admcloud_adjustment_status
+        FROM erp_return_notes
+        WHERE document_type IN ('FACTURA', 'CONDUCE')
+        ORDER BY
+          document_type,
+          erp_document_id,
+          created_at DESC,
+          id DESC
+      ),
+
+      recent_documents AS (
+        SELECT *
+        FROM latest_note_per_document
+        ORDER BY
+          created_at DESC,
+          id DESC
+        LIMIT 10
+      )
+
+      SELECT
+        n.id::text AS id,
+        n.id::text AS note_id,
+        n.document_type AS tipo,
+        n.erp_document_id::text AS erp_id,
+
+        CASE
+          WHEN n.document_type = 'FACTURA'
+            THEN i.id::text
+          ELSE d.id::text
+        END AS document_db_id,
+
+        COALESCE(
+          CASE
+            WHEN n.document_type = 'FACTURA'
+              THEN i.erp_numero
+            ELSE d.erp_numero
+          END,
+          n.erp_document_number,
+          '-'
+        ) AS numero,
+
+        COALESCE(
+          CASE
+            WHEN n.document_type = 'FACTURA'
+              THEN i.erp_fecha
+            ELSE d.erp_fecha
+          END,
+          n.created_at::date
+        )::text AS fecha,
+
+        COALESCE(
+          CASE
+            WHEN n.document_type = 'FACTURA'
+              THEN i.erp_cliente
+            ELSE d.erp_cliente
+          END,
+          n.customer_name,
+          '-'
+        ) AS cliente,
+
+        COALESCE(
+          CASE
+            WHEN n.document_type = 'FACTURA'
+              THEN i.erp_ubicacion
+            ELSE d.erp_ubicacion
+          END,
+          n.location_name,
+          '-'
+        ) AS ubicacion,
+
+        COALESCE(
+          CASE
+            WHEN n.document_type = 'FACTURA'
+              THEN i.erp_referencia
+            ELSE d.erp_referencia
+          END,
+          '-'
+        ) AS erp_referencia,
+
+        CASE
+          WHEN n.document_type = 'FACTURA'
+            THEN i.return_status
+          ELSE d.return_status
+        END AS return_status,
+
+        n.created_at AS note_created_at,
+        n.admcloud_adjustment_status
+
+      FROM recent_documents n
+
+      LEFT JOIN erp_invoices i
+        ON n.document_type = 'FACTURA'
+       AND i.erp_id = n.erp_document_id
+
+      LEFT JOIN erp_dispatches d
+        ON n.document_type = 'CONDUCE'
+       AND d.erp_id = n.erp_document_id
+
+      ORDER BY
+        n.created_at DESC,
+        n.id DESC
+    `);
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        documents: result.rows,
+        totals: {
+          documents: result.rows.length,
+        },
+      },
+    });
+  } catch (error) {
+    console.error(
+      "❌ Error consultando últimas notas de devolución:",
+      error
+    );
+
+    return res.status(500).json({
+      success: false,
+      message:
+        "No se pudieron cargar las últimas notas de devolución.",
+    });
+  }
 }

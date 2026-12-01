@@ -1,5 +1,5 @@
 import express from "express";
-import { getAvailablePickers, addPickers, removePicker, getAllPickers, updatePickerActiveToday, getPickings, cancelPicking, getActivePickers, reassignPicking, getAssignedPickings, getPickingProductsWithLocations, scanPickingCode, confirmPickingLine, getPickingDifferences, getBestShippingLocation, closePicking, updateOriginWarehouse, unassignPicking, getPickingMoveLinesController, getAdmCloudDispatchMonitorController, getAdmCloudDispatchDetailsController, reverseAdmCloudDispatchController } from "../controllers/pickingController.js"
+import { getAvailablePickers, addPickers, removePicker, getAllPickers, updatePickerActiveToday, getPickings, cancelPicking, getActivePickers, reassignPicking, getAssignedPickings, getPickingProductsWithLocations, scanPickingCode, confirmPickingLine, getPickingDifferences, getBestShippingLocation, closePicking, updateOriginWarehouse, unassignPicking, getPickingMoveLinesController, getAdmCloudDispatchMonitorController, getAdmCloudDispatchDetailsController, reverseAdmCloudDispatchController, getAssignedOrdersMonitor } from "../controllers/pickingController.js"
 import { authMiddleware } from "../middleware/authMiddleware.js";
 import { log } from "console";
 
@@ -47,11 +47,21 @@ router.post(
 //Obtener todos los pickings asignados a un usuario
 router.get("/assigned", authMiddleware, getAssignedPickings);
 
+
+router.get(
+  "/assigned-orders-monitor",
+  authMiddleware,
+  getAssignedOrdersMonitor
+);
+
+
 //Calcular ruta ideal de un pedido
 router.get(
   "/:pickingId/products-locations", 
   getPickingProductsWithLocations
 );
+
+
 
 
 

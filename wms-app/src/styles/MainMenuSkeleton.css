@@ -1,0 +1,115 @@
+/* =============================================================
+   GARLAS CONTROL / SEÑOR VINO
+   META-STYLE SKELETON DE PERMISOS PARA EL MENÚ PRINCIPAL
+   Mantiene las tarjetas e íconos SVG originales.
+   Se importa después de MainMenu.css; no altera otras páginas.
+============================================================= */
+
+.menu-page .menu-loading-screenreader {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Las tarjetas conservan posición, tamaño, fondo y bordes. */
+.menu-page .menu-grid--checking > .menu-button {
+  position: relative;
+  overflow: hidden;
+  cursor: default;
+  pointer-events: none;
+  user-select: none;
+  transform: none !important;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .045);
+}
+
+.menu-page .menu-grid--checking > .menu-button:hover,
+.menu-page .menu-grid--checking > .menu-button:active {
+  transform: none !important;
+  background-color: #fff;
+}
+
+/* Silueta del MISMO SVG (sin sustituir por un ícono genérico). */
+.menu-page .menu-grid--checking .menu-button__icon {
+  position: relative;
+  isolation: isolate;
+}
+
+.menu-page .menu-grid--checking .menu-button__icon svg {
+  filter: grayscale(1) brightness(0) invert(.84);
+  opacity: .86;
+  animation: wms-menu-skeleton-breathe 1.75s ease-in-out infinite;
+}
+
+/* El título se convierte en línea skeleton sin revelar el texto. */
+.menu-page .menu-grid--checking .menu-button__title {
+  display: block;
+  width: 66%;
+  max-width: 116px;
+  min-height: 13px;
+  border-radius: 999px;
+  font-size: 0 !important;
+  line-height: 13px !important;
+  color: transparent !important;
+  background: #e3e9f0;
+  overflow: hidden;
+}
+
+/* Brillo suave estilo skeleton de Meta sobre cada tarjeta. */
+.menu-page .menu-grid--checking > .menu-button::after {
+  content: "";
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    108deg,
+    rgba(255, 255, 255, 0) 24%,
+    rgba(255, 255, 255, .82) 46%,
+    rgba(255, 255, 255, 0) 68%
+  );
+  transform: translateX(-125%);
+  animation: wms-menu-skeleton-shimmer 1.55s ease-in-out infinite;
+}
+
+/* Diferentes fases para que no todos brillen al mismo tiempo. */
+.menu-page .menu-grid--checking > .menu-button:nth-child(3n + 2)::after {
+  animation-delay: .12s;
+}
+
+.menu-page .menu-grid--checking > .menu-button:nth-child(3n + 3)::after {
+  animation-delay: .24s;
+}
+
+@keyframes wms-menu-skeleton-shimmer {
+  0% { transform: translateX(-125%); }
+  100% { transform: translateX(125%); }
+}
+
+@keyframes wms-menu-skeleton-breathe {
+  0%, 100% { opacity: .76; }
+  50% { opacity: .96; }
+}
+
+/* Al recibir permisos, aparecen los colores originales suavemente. */
+.menu-page .menu-grid:not(.menu-grid--checking) > .menu-button {
+  animation: wms-menu-skeleton-reveal .25s ease-out both;
+}
+
+@keyframes wms-menu-skeleton-reveal {
+  from { opacity: .55; transform: translateY(5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .menu-page .menu-grid--checking .menu-button__icon svg,
+  .menu-page .menu-grid--checking > .menu-button::after,
+  .menu-page .menu-grid:not(.menu-grid--checking) > .menu-button {
+    animation: none !important;
+  }
+}

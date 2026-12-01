@@ -11,6 +11,7 @@ import barcodeRoutes from "./barcodeRoutes.js"
 import inventoryCount from "./inventoryCount.js"
 import inspectionRoutes from "./inspectionRoutes.js";
 import returnsRoutes from "./returnsRoutes.js";
+import settingsRoutes from "./settingsRoutes.js";
 
 
 
@@ -35,5 +36,6 @@ router.use(
     "/returns",
     returnsRoutes
 );
+router.use("/settings", settingsRoutes);
 
 export default router;

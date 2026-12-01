@@ -1,192 +1,197 @@
 import { useEffect, useState } from "react";
+import {
+  Activity,
+  ClipboardList,
+  Menu,
+  Package,
+  Truck,
+  X,
+} from "lucide-react";
+
 import "../styles/picking.css";
-import { Package, Activity, Truck } from "lucide-react";
-import PickingProcess from "../components/PickingProcess.tsx"
-import PickingActive from "../components/PickingActive.tsx"
+import PickingProcess from "../components/PickingProcess.tsx";
+import PickingActive from "../components/PickingActive.tsx";
 import ConduceDispatches from "../components/ConduceDispatches.tsx";
+import PedidosAsignadosMonitor from "../components/PedidosAsignadosMonitor.tsx";
 
+type MonitorView =
+  | "picking-process"
+  | "pickers-active"
+  | "assigned-orders"
+  | "dispatches";
 
+const navigation = [
+  {
+    id: "picking-process",
+    label: "Proceso de Picking",
+    Icon: Activity,
+  },
+  {
+    id: "pickers-active",
+    label: "Pickers",
+    Icon: Package,
+  },
+  {
+    id: "assigned-orders",
+    label: "Pedidos Asignados",
+    Icon: ClipboardList,
+  },
+  {
+    id: "dispatches",
+    label: "Conduce de Despachos",
+    Icon: Truck,
+  },
+] as const;
 
 export default function MonitorPicking() {
-    const [isMobile, setIsMobile] = useState(false);
-    const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-    const [view, setView] = useState("picking-process");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [view, setView] =
+    useState<MonitorView>("picking-process");
 
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 768px)");
 
+    const apply = () => {
+      if (!mq.matches) setMobileMenuOpen(false);
+    };
 
+    apply();
 
-    useEffect(() => {
-        const mq = window.matchMedia("(max-width: 768px)");
+    if (mq.addEventListener) {
+      mq.addEventListener("change", apply);
+    } else {
+      mq.addListener(apply);
+    }
 
-        const apply = () => {
-            setIsMobile(mq.matches);
-            console.log(isMobile);
-            // Si vuelve a desktop, cerramos el menú móvil
-            if (!mq.matches) setMobileMenuOpen(false);
-        };
+    return () => {
+      if (mq.removeEventListener) {
+        mq.removeEventListener("change", apply);
+      } else {
+        mq.removeListener(apply);
+      }
+    };
+  }, []);
 
-        apply();
+  const handleViewChange = (nextView: MonitorView) => {
+    setView(nextView);
+    setMobileMenuOpen(false);
+  };
 
-        // Compatibilidad con navegadores
-        if (mq.addEventListener) mq.addEventListener("change", apply);
-        else mq.addListener(apply);
+  const closeMobileMenu = () => setMobileMenuOpen(false);
 
-        return () => {
-            if (mq.removeEventListener) mq.removeEventListener("change", apply);
-            else mq.removeListener(apply);
-        };
-    }, []);
+  const currentTitle =
+    navigation.find((item) => item.id === view)?.label;
 
-    const closeMobileMenu = () => setMobileMenuOpen(false);
+  const renderNavigation = () => (
+    <nav className="nav">
+      {navigation.map(({ id, label, Icon }) => (
+        <button
+          key={id}
+          type="button"
+          className={`sidebar-button ${
+            view === id ? "active" : ""
+          }`}
+          onClick={() => handleViewChange(id)}
+          aria-current={view === id ? "page" : undefined}
+        >
+          <Icon size={22} aria-hidden="true" />
+          <span>{label}</span>
+        </button>
+      ))}
+    </nav>
+  );
 
-    return (
-        <div className="appShell">
-            {/* Desktop sidebar */}
-            <aside className="sidebar sidebarDesktop" aria-label="Sidebar desktop">
-                <div className="sidebarInner">
-                    <h3>Sidebar</h3>
-                    <nav className="nav">
-
-                        <button
-                            onClick={() =>
-                                setView("picking-process")
-                            }
-                            className={`
-        sidebar-button
-        ${view === "picking-process"
-                                    ? "active"
-                                    : ""
-                                }
-    `}
-                        >
-                            <Activity size={22} />
-
-                            <span>
-                                Proceso de Picking
-                            </span>
-                        </button>
-
-                        <button
-                            onClick={() =>
-                                setView("pickers-active")
-                            }
-                            className={`
-        sidebar-button
-        ${view === "pickers-active"
-                                    ? "active"
-                                    : ""
-                                }
-    `}
-                        >
-                            <Package size={22} />
-
-                            <span>
-                                Pickers
-                            </span>
-                        </button>
-
-                        <button
-                            onClick={() =>
-                                setView(
-                                    "dispatches"
-                                )
-                            }
-
-                            className={`
-        sidebar-button
-        ${view === "dispatches"
-                                    ? "active"
-                                    : ""
-                                }
-    `}
-                        >
-
-                            <Truck
-                                size={22}
-                            />
-
-                            <span>
-                                Conduce de Despachos
-                            </span>
-
-                        </button>
-
-                    </nav>
-                </div>
-            </aside>
-
-            {/* Mobile header */}
-            <header className="mobileHeader" aria-label="Header móvil">
-                <button
-                    className="mobileToggle"
-                    type="button"
-                    aria-label="Abrir menú"
-                    aria-expanded={mobileMenuOpen}
-                    onClick={() => setMobileMenuOpen((v) => !v)}
-                >
-                    V
-                </button>
-                <div className="mobileTitle">Mi App</div>
-            </header>
-
-            {/* Mobile drawer sidebar */}
-            <div
-                className={`backdrop ${mobileMenuOpen ? "show" : ""}`}
-                onClick={closeMobileMenu}
-                aria-hidden={!mobileMenuOpen}
-            />
-
-            <aside
-                className={`sidebar sidebarMobileDrawer ${mobileMenuOpen ? "open" : ""
-                    }`}
-                aria-label="Sidebar móvil"
-            >
-                <div className="sidebarInner">
-                    <div className="drawerTop">
-                        <strong>Menú</strong>
-                        <button className="closeBtn" onClick={closeMobileMenu} type="button">
-                            ✕
-                        </button>
-                    </div>
-
-                    <nav className="nav">
-                        <a onClick={closeMobileMenu} href="#a">
-                            Dashboard
-                        </a>
-                        <a onClick={closeMobileMenu} href="#b">
-                            Orders
-                        </a>
-                        <a onClick={closeMobileMenu} href="#c">
-                            Settings
-                        </a>
-                    </nav>
-                </div>
-            </aside>
-
-            {/* Main content */}
-            <main
-                className="main"
-                aria-label="Contenido principal"
-            >
-
-                {view ===
-                    "pickers-active" && (
-                        <PickingActive />
-                    )}
-
-
-                {view ===
-                    "picking-process" && (
-                        <PickingProcess />
-                    )}
-
-
-                {view ===
-                    "dispatches" && (
-                        <ConduceDispatches />
-                    )}
-
-            </main>
+  return (
+    <div className="appShell">
+      <aside
+        className="sidebar sidebarDesktop"
+        aria-label="Sidebar desktop"
+      >
+        <div className="sidebarInner">
+          <h3>Sidebar</h3>
+          {renderNavigation()}
         </div>
-    );
+      </aside>
+
+      <header
+        className="mobileHeader"
+        aria-label="Header móvil"
+      >
+        <button
+          className="mobileToggle"
+          type="button"
+          aria-label={
+            mobileMenuOpen ? "Cerrar menú" : "Abrir menú"
+          }
+          aria-expanded={mobileMenuOpen}
+          onClick={() =>
+            setMobileMenuOpen((open) => !open)
+          }
+        >
+          {mobileMenuOpen ? (
+            <X size={22} />
+          ) : (
+            <Menu size={22} />
+          )}
+        </button>
+
+        <div className="mobileTitle">
+          {currentTitle}
+        </div>
+      </header>
+
+      <div
+        className={`backdrop ${
+          mobileMenuOpen ? "show" : ""
+        }`}
+        onClick={closeMobileMenu}
+        aria-hidden={!mobileMenuOpen}
+      />
+
+      <aside
+        className={`sidebar sidebarMobileDrawer ${
+          mobileMenuOpen ? "open" : ""
+        }`}
+        aria-label="Sidebar móvil"
+      >
+        <div className="sidebarInner">
+          <div className="drawerTop">
+            <strong>Menú</strong>
+
+            <button
+              className="closeBtn"
+              onClick={closeMobileMenu}
+              type="button"
+              aria-label="Cerrar menú"
+            >
+              <X size={20} />
+            </button>
+          </div>
+
+          {renderNavigation()}
+        </div>
+      </aside>
+
+      <main
+        className="main"
+        aria-label="Contenido principal"
+      >
+        {view === "pickers-active" && (
+          <PickingActive />
+        )}
+
+        {view === "picking-process" && (
+          <PickingProcess />
+        )}
+
+        {view === "assigned-orders" && (
+          <PedidosAsignadosMonitor />
+        )}
+
+        {view === "dispatches" && (
+          <ConduceDispatches />
+        )}
+      </main>
+    </div>
+  );
 }
