@@ -263,7 +263,7 @@ export default function TransferPickPage() {
             await loadPendingTransfers();
 
             openModal({
-    title: "✅ TRASLADO REGISTRADO",
+    title: "TRASLADO REGISTRADO",
     message: "El traslado se registró correctamente.",
     buttonText: "Entendido",
     titleColor: "green"

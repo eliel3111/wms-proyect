@@ -3,264 +3,456 @@ import { getActiveProductById, getPrimaryBarcodeBySku, getActiveProductBySku } f
 import { getActiveStorageLocationByCode, getUserActiveLocation, getActiveLocationByCodeAndType } from "../services/locationService.js";
 import { moveInventoryBetweenLocations, createInventoryMovement } from "../services/inventoryService.js";
 
+
 // CREATE A PUTAWAY LINE
 export async function createPutawayLine(req, res) {
-
   console.log("========================================");
-  console.log("🚀 CREATE PUTAWAY LINE");
+  console.log("🚀 CREATE PUTAWAY LINE - INICIO");
   console.log("========================================");
 
-  console.log("📥 BODY:", req.body);
-  console.log("👤 USER:", req.user);
   const { productId, fromLocationId, qty } = req.body;
-  const userId = req.user.id;
+  const userId = Number(req.user?.id);
+
+  const numericProductId = Number(productId);
+  const numericFromLocationId = Number(fromLocationId);
   const numericQty = Number(qty);
 
-  console.log("📦 PRODUCT ID:", productId);
-  console.log("📍 FROM LOCATION:", fromLocationId);
-  console.log("🔢 QTY ORIGINAL:", qty);
-  console.log("🔢 QTY NUMBER:", numericQty);
-  console.log("🔢 QTY TYPE:", typeof qty);
+  console.log("📥 DATOS RECIBIDOS:", {
+    userId,
+    productId,
+    fromLocationId,
+    qty,
+  });
 
-  const client = await db.connect();
+  console.log("🔢 DATOS CONVERTIDOS:", {
+    numericProductId,
+    numericFromLocationId,
+    numericQty,
+  });
+
+  if (
+    !Number.isInteger(userId) ||
+    userId <= 0 ||
+    !Number.isInteger(numericProductId) ||
+    numericProductId <= 0 ||
+    !Number.isInteger(numericFromLocationId) ||
+    numericFromLocationId <= 0 ||
+    !Number.isInteger(numericQty) ||
+    numericQty <= 0
+  ) {
+    console.error("❌ INVALID_PUTAWAY_DATA");
+
+    return res.status(400).json({
+      success: false,
+      error: "INVALID_PUTAWAY_DATA",
+    });
+  }
+
+  let client;
+  let transactionOpen = false;
 
   try {
-    await client.query("BEGIN");
+    client = await db.connect();
+    console.log("✅ Conexión a base de datos obtenida");
 
-    // ✅ USO DEL SERVICIO
-    const product = await getActiveProductById(client, productId);
+    await client.query("BEGIN");
+    transactionOpen = true;
+    console.log("🔒 Transacción iniciada");
+
+    // 1. Validar producto activo
+    console.log("🔍 Buscando producto activo:", numericProductId);
+
+    const product = await getActiveProductById(
+      client,
+      numericProductId
+    );
 
     if (!product) {
+      console.error("❌ PRODUCT_NOT_FOUND_OR_INACTIVE");
       throw { code: "PRODUCT_NOT_FOUND_OR_INACTIVE" };
     }
 
-    console.log("Producto válido:", product);
+    console.log("✅ Producto activo:", {
+      id: product.id,
+      sku: product.sku,
+    });
 
+    // 2. Buscar y bloquear la sesión activa del usuario
+    console.log("🔍 Buscando sesión activa del usuario:", userId);
 
-
-
-    // 1️⃣ Validar sesión activa
-    const sessionResult = await client.query(`
+    const sessionResult = await client.query(
+      `
       SELECT id
       FROM putaway_sessions
       WHERE user_id = $1
-        AND status IN ('picking','putting')
+        AND status IN ('picking', 'putting')
       LIMIT 1
       FOR UPDATE
-    `, [userId]);
-
-    console.log("📄 SESSION RESULT:", sessionResult.rows);
+      `,
+      [userId]
+    );
 
     if (sessionResult.rowCount === 0) {
-      console.log("❌ NO ACTIVE SESSION");
+      console.error("❌ NO_ACTIVE_SESSION");
       throw { code: "NO_ACTIVE_SESSION" };
     }
 
     const sessionId = sessionResult.rows[0].id;
-    console.log("✅ SESSION ID:", sessionId);
-//--------------------------------------------------------------
-    const locResult = await client.query(`
-  SELECT
-      id,
-      warehouse_id,
-      location_type
-  FROM locations
-  WHERE id = $1
-    AND is_active = true
-`, [fromLocationId]);
 
-if (
-  locResult.rowCount === 0 ||
-  locResult.rows[0].location_type !== "RECEIVING"
-) {
-  console.log("❌ INVALID RECEIVING LOCATION");
-  throw { code: "INVALID_RECEIVING_LOCATION" };
-}
+    console.log("✅ Sesión activa encontrada:", {
+      sessionId,
+      userId,
+    });
 
-const sourceWarehouseId =
-  Number(locResult.rows[0].warehouse_id);
+    // 3. Validar la ubicación RECEIVING de origen
+    console.log(
+      "🔍 Validando ubicación de origen:",
+      numericFromLocationId
+    );
 
-console.log("📍 LOCATION RESULT:", locResult.rows);
-console.log("🏬 SOURCE WAREHOUSE:", sourceWarehouseId);
+    const locationResult = await client.query(
+      `
+      SELECT id, warehouse_id, location_type
+      FROM locations
+      WHERE id = $1
+        AND is_active IS TRUE
+      `,
+      [numericFromLocationId]
+    );
 
-//-------------------------------------------------------
+    if (
+      locationResult.rowCount === 0 ||
+      locationResult.rows[0].location_type !== "RECEIVING"
+    ) {
+      console.error("❌ INVALID_RECEIVING_LOCATION", {
+        fromLocationId: numericFromLocationId,
+        location: locationResult.rows[0] ?? null,
+      });
 
-    // 3️⃣ Validar stock disponible (usando qty_available)
-    const stockResult = await client.query(`
-  SELECT qty_on_hand, qty_reserved, qty_available
-  FROM inventory_by_location
-  WHERE product_sku = $1 AND location_id = $2
-  FOR UPDATE
-`, [product.sku, fromLocationId]);
+      throw { code: "INVALID_RECEIVING_LOCATION" };
+    }
 
-    console.log("📦 STOCK RESULT:", stockResult.rows);
+    const sourceWarehouseId = Number(
+      locationResult.rows[0].warehouse_id
+    );
 
-    if (stockResult.rowCount === 0 || Number(stockResult.rows[0].qty_available) < Number(qty)) {
+    console.log("✅ Ubicación RECEIVING válida:", {
+      fromLocationId: numericFromLocationId,
+      sourceWarehouseId,
+    });
+
+    // 4. Bloquear y validar el inventario disponible en origen
+    console.log("🔍 Buscando inventario disponible:", {
+      productSku: product.sku,
+      fromLocationId: numericFromLocationId,
+      requestedQty: numericQty,
+    });
+
+    const stockResult = await client.query(
+      `
+      SELECT qty_available
+      FROM inventory_by_location
+      WHERE product_sku = $1
+        AND location_id = $2
+      FOR UPDATE
+      `,
+      [product.sku, numericFromLocationId]
+    );
+
+    const availableQty =
+      stockResult.rowCount > 0
+        ? Number(stockResult.rows[0].qty_available)
+        : null;
+
+    console.log("📦 Inventario en origen:", {
+      found: stockResult.rowCount > 0,
+      availableQty,
+      requestedQty: numericQty,
+    });
+
+    if (
+      stockResult.rowCount === 0 ||
+      availableQty < numericQty
+    ) {
+      console.error("❌ QTY_EXCEEDS_RECEIVING");
       throw { code: "QTY_EXCEEDS_RECEIVING" };
     }
 
-    const inventoryRow = stockResult.rows[0];
+    // 5. Buscar la ubicación activa del usuario
+    console.log("🔍 Buscando ubicación activa del usuario:", {
+      userId,
+      sourceWarehouseId,
+    });
 
-    console.log("📦 INVENTARIO ENCONTRADO");
-
-    console.log("📦 QTY ON HAND:", stockResult.rows[0].qty_on_hand);
-    console.log("📦 QTY RESERVED:", stockResult.rows[0].qty_reserved);
-    console.log("📦 QTY AVAILABLE:", stockResult.rows[0].qty_available);
-
-
-
-
-
-    const userLocation =
-    await getUserActiveLocation(
-        client,
-        req.user.id,
-        sourceWarehouseId
+    const userLocation = await getUserActiveLocation(
+      client,
+      userId,
+      sourceWarehouseId
     );
-    console.log("📍 USER LOCATION:", userLocation);
-    if (!userLocation) {
-      console.log("❌ USER LOCATION NOT FOUND");
-      return res.status(404).json({
-        success: false,
-        error: "USER_LOCATION_NOT_FOUND"
-      });
-    }
-    console.log("✅ USER LOCATION VALIDADA");
 
-    // 4️⃣ Buscar si ya existe linea
-    const existingLineResult = await client.query(`
-      SELECT id, picked_qty, remaining_qty, status
+    if (!userLocation) {
+      console.error("❌ USER_LOCATION_NOT_FOUND");
+      throw { code: "USER_LOCATION_NOT_FOUND" };
+    }
+
+    const toLocationId = Number(userLocation.id);
+
+    console.log("✅ Ubicación activa encontrada:", {
+      toLocationId,
+      warehouseId: userLocation.warehouse_id,
+    });
+
+    // 6. Buscar una línea abierta del mismo producto y origen
+    console.log("🔍 Buscando línea de putaway existente:", {
+      sessionId,
+      productId: numericProductId,
+      fromLocationId: numericFromLocationId,
+    });
+
+    const existingLineResult = await client.query(
+      `
+      SELECT id
       FROM putaway_lines
       WHERE putaway_session_id = $1
         AND product_id = $2
         AND from_location_id = $3
-        AND status IN ('picked','partial')
+        AND status IN ('picked', 'partial')
+      ORDER BY id
+      LIMIT 1
       FOR UPDATE
-    `, [sessionId, productId, fromLocationId]);
+      `,
+      [sessionId, numericProductId, numericFromLocationId]
+    );
 
-    console.log("📄 EXISTING LINE RESULT:", existingLineResult.rows);
-    // Si existe entonces sumarle
+    let line;
+    let mode;
+
     if (existingLineResult.rowCount > 0) {
-      console.log("🟡 EXISTE LINEA, ACTUALIZANDO");
-      const line = existingLineResult.rows[0];
+      const existingLineId = existingLineResult.rows[0].id;
 
+      console.log("🟡 Línea existente; sumando cantidad:", {
+        existingLineId,
+        qtyToAdd: numericQty,
+      });
 
-      console.log("📄 LINE:", line);
-      const newPickedQty = Number(line.picked_qty) + Number(qty);
-      console.log("🔢 NEW PICKED QTY:", newPickedQty);
-      const updateResult = await client.query(`
+      const updateResult = await client.query(
+        `
         UPDATE putaway_lines
-        SET picked_qty = $1,
-            remaining_qty = $1,
+        SET picked_qty = picked_qty + $1,
+            remaining_qty = remaining_qty + $1,
             to_location_id = $2,
             status = 'picked'
         WHERE id = $3
         RETURNING *
-      `, [newPickedQty, userLocation.id, line.id]);
+        `,
+        [numericQty, toLocationId, existingLineId]
+      );
 
+      line = updateResult.rows[0];
+      mode = "updated";
 
-
-      console.log("✅ LINEA ACTUALIZADA", userLocation);
-      console.log("📄 UPDATE RESULT:", updateResult.rows);
-
-      //Aqui luego se puede buscar la informacion del almacen del usuario
-      const warehouseId = Number(userLocation.warehouse_id);
-
-      console.log("========================================");
-      console.log("🚚 INICIANDO MOVIMIENTO INVENTARIO");
-      console.log("========================================");
-
-      console.log({
-        warehouseId,
-        productSku: product.sku,
-        fromLocationId,
-        toLocationId: userLocation.id,
-        qty: numericQty
+      console.log("✅ Línea actualizada:", {
+        lineId: line.id,
+        pickedQty: line.picked_qty,
+        remainingQty: line.remaining_qty,
+        toLocationId: line.to_location_id,
+        status: line.status,
       });
+    } else {
+      console.log("🆕 No existe línea abierta; creando una nueva");
 
-      try {
+      const insertResult = await client.query(
+        `
+        INSERT INTO putaway_lines (
+          putaway_session_id,
+          product_id,
+          from_location_id,
+          to_location_id,
+          picked_qty,
+          remaining_qty,
+          status
+        )
+        VALUES ($1, $2, $3, $4, $5, $5, 'picked')
+        RETURNING *
+        `,
+        [
+          sessionId,
+          numericProductId,
+          numericFromLocationId,
+          toLocationId,
+          numericQty,
+        ]
+      );
 
-        const movementResult =
-          await moveInventoryBetweenLocations(client, {
-            warehouseId: sourceWarehouseId,
-            productSku: product.sku,
-            fromLocationId,
-            toLocationId: userLocation.id,
-            qty: numericQty
-          });
+      line = insertResult.rows[0];
+      mode = "created";
 
-        console.log("✅ MOVIMIENTO EXITOSO");
-        console.log("📦 MOVEMENT RESULT:", movementResult);
-
-      } catch (movementError) {
-
-        console.log("========================================");
-        console.log("🔥 ERROR EN MOVIMIENTO INVENTARIO");
-        console.log("========================================");
-
-        console.log("❌ ERROR:", movementError);
-        console.log("❌ ERROR MESSAGE:", movementError.message);
-        console.log("❌ ERROR CODE:", movementError.code);
-        console.log("❌ ERROR STACK:", movementError.stack);
-
-        throw movementError;
-      }
-
-
-      await client.query("COMMIT");
-
-      return res.json({
-        success: true,
-        line: updateResult.rows[0],
-        mode: "updated"
+      console.log("✅ Línea creada:", {
+        lineId: line.id,
+        pickedQty: line.picked_qty,
+        remainingQty: line.remaining_qty,
+        fromLocationId: line.from_location_id,
+        toLocationId: line.to_location_id,
+        status: line.status,
       });
     }
 
-    // Si no existe entonces crear
-    console.log("SE INICIA LA CREACION DE LA LINEA");
-    const insertResult = await client.query(`
-  INSERT INTO putaway_lines
-  (putaway_session_id, product_id, from_location_id, to_location_id, picked_qty, remaining_qty, status)
-  VALUES ($1, $2, $3, $4, $5, $5, 'picked')
-  RETURNING *
-`, [sessionId, productId, fromLocationId, userLocation.id, qty]);
-
-
-    console.log("SE CREO YA UNA LINEA: ", insertResult);
-
-    //Aqui luego se puede buscar la informacion del almacen del usuario
-
-  const warehouseId = Number(userLocation.warehouse_id);
-
-    await moveInventoryBetweenLocations(client, {
-      warehouseId: sourceWarehouseId,
+    // 7. Mover únicamente la cantidad de esta petición
+    console.log("🚚 INICIANDO MOVIMIENTO DE INVENTARIO:", {
       productSku: product.sku,
-      fromLocationId: fromLocationId,
-      toLocationId: userLocation.id,
-      qty: qty
+      fromLocationId: numericFromLocationId,
+      toLocationId,
+      qty: numericQty,
+      sourceWarehouseId,
     });
 
+    const movementResult = await moveInventoryBetweenLocations(
+      client,
+      {
+        warehouseId: sourceWarehouseId,
+        productSku: product.sku,
+        fromLocationId: numericFromLocationId,
+        toLocationId,
+        qty: numericQty,
+      }
+    );
 
+    console.log("📦 Resultado del servicio de movimiento:", movementResult);
 
+    if (movementResult?.success !== true) {
+      console.error("❌ INVENTORY_MOVE_FAILED");
+      throw { code: "INVENTORY_MOVE_FAILED" };
+    }
+
+    console.log("✅ Inventario movido correctamente");
+
+    // 8. Registrar el movimiento en inventory_movements
+    console.log("📝 Registrando movimiento PUT AWAY:", {
+      productSku: product.sku,
+      fromLocationId: numericFromLocationId,
+      toLocationId,
+      qty: numericQty,
+      referenceType: "PUTAWAY_LINE",
+      referenceId: String(line.id),
+      createdBy: userId,
+    });
+
+    const movementRecordResult = await client.query(
+      `
+      INSERT INTO inventory_movements (
+        product_sku,
+        from_location_id,
+        to_location_id,
+        qty,
+        movement_type,
+        reference_type,
+        reference_id,
+        created_by,
+        note
+      )
+      VALUES (
+        $1, $2, $3, $4,
+        'PUT AWAY', 'putaway_lines', $5, $6, $7
+      )
+      RETURNING *
+      `,
+      [
+        product.sku,
+        numericFromLocationId,
+        toLocationId,
+        numericQty,
+        String(line.id),
+        userId,
+        `Putaway: sesión ${sessionId}, línea ${line.id}`,
+      ]
+    );
+
+    const movementRecord = movementRecordResult.rows[0];
+
+    console.log("✅ Movimiento registrado:", {
+      movementId: movementRecord.id,
+      movementType: movementRecord.movement_type,
+      referenceId: movementRecord.reference_id,
+      qty: movementRecord.qty,
+    });
+
+    // 9. Confirmar todos los cambios juntos
     await client.query("COMMIT");
+    transactionOpen = false;
 
-    res.json({
-      success: true,
-      line: insertResult.rows[0]
+    console.log("✅ COMMIT completado");
+    console.log("🎉 CREATE PUTAWAY LINE - ÉXITO:", {
+      mode,
+      sessionId,
+      lineId: line.id,
+      movementId: movementRecord.id,
+      qtyMoved: numericQty,
     });
 
+    return res.status(200).json({
+      success: true,
+      line,
+      mode,
+      movement: movementRecord,
+    });
   } catch (err) {
-    await client.query("ROLLBACK");
+    console.error("❌ CREATE PUTAWAY LINE - ERROR:", {
+      code: err?.code,
+      message: err?.message,
+      detail: err?.detail,
+    });
 
-    res.status(400).json({
+    if (client && transactionOpen) {
+      try {
+        await client.query("ROLLBACK");
+        console.log("↩️ ROLLBACK completado");
+      } catch (rollbackError) {
+        console.error("❌ PUTAWAY ROLLBACK ERROR:", rollbackError);
+      }
+    }
+
+    const knownErrors = new Set([
+      "PRODUCT_NOT_FOUND_OR_INACTIVE",
+      "NO_ACTIVE_SESSION",
+      "INVALID_RECEIVING_LOCATION",
+      "QTY_EXCEEDS_RECEIVING",
+      "USER_LOCATION_NOT_FOUND",
+      "INVALID_MOVE_DATA",
+      "SAME_LOCATION",
+      "LOCATION_NOT_FOUND",
+      "LOCATION_INACTIVE",
+      "ORIGIN_NOT_FOUND",
+      "QTY_EXCEEDS_AVAILABLE",
+      "INVENTORY_MOVE_FAILED",
+    ]);
+
+    const errorCode = knownErrors.has(err?.code)
+      ? err.code
+      : "PUTAWAY_ERROR";
+
+    const status =
+      errorCode === "USER_LOCATION_NOT_FOUND"
+        ? 404
+        : errorCode === "PUTAWAY_ERROR"
+          ? 500
+          : 400;
+
+    console.log("📤 Respondiendo error al cliente:", {
+      status,
+      errorCode,
+    });
+
+    return res.status(status).json({
       success: false,
-      error: err.code || "PUTAWAY_ERROR"
+      error: errorCode,
     });
   } finally {
-    client.release();
+    if (client) {
+      client.release();
+      console.log("🔓 Conexión a base de datos liberada");
+    }
   }
 }
-
 
 
 // CONFIRM A PRODUCT
@@ -645,284 +837,92 @@ export async function scanPutawayLocation(req, res) {
 
 // ============================================================
 // DROP PUTAWAY
-// CONTROLLER ORIGINAL + LOGS DE DIAGNÓSTICO
 // ============================================================
 
 export async function dropPutaway(req, res) {
-
-  console.log(
-    "\x1b[45m\x1b[37m\x1b[1m 🚚 INICIANDO DROP PUTAWAY \x1b[0m"
-  );
-
-  console.log("🕒 FECHA:", new Date().toISOString());
-  console.log("🌐 ENDPOINT:", req.method, req.originalUrl || req.url);
+  console.log("========================================");
+  console.log("🚚 INICIANDO DROP PUTAWAY");
+  console.log("========================================");
 
   let client = null;
   let transactionStarted = false;
 
   try {
-
-    // =========================================================
-    // 1️⃣ DATOS DEL REQUEST
-    // =========================================================
-
     const userId = Number(req.user.id);
 
     const {
       putaway_session_id,
       product_id,
       to_location_code,
-      qty
+      qty,
     } = req.body;
 
     const qtyNumber = Number(qty);
 
-    console.log(
-      "\x1b[44m\x1b[37m\x1b[1m 📥 [DEBUG 01] REQUEST RECIBIDO \x1b[0m"
-    );
-
-    console.log("========================================");
-    console.log("🚚 DROP PUTAWAY");
-    console.log("========================================");
-
-    console.log("USER ID:", userId);
-    console.log("PUTAWAY SESSION:", putaway_session_id);
-    console.log("PRODUCT:", product_id);
-    console.log("TO LOCATION:", to_location_code);
-    console.log("QTY:", qtyNumber);
-
-    console.log("📦 REQUEST BODY:", {
+    console.log("📥 REQUEST:", {
+      userId,
       putaway_session_id,
       product_id,
       to_location_code,
-      qty
+      qty: qtyNumber,
     });
 
-    console.log("🔍 TIPOS DE DATOS:", {
-      userId: typeof userId,
-      putaway_session_id: typeof putaway_session_id,
-      product_id: typeof product_id,
-      to_location_code: typeof to_location_code,
-      qty: typeof qty,
-      qtyNumber: typeof qtyNumber
-    });
-
-    // =========================================================
-    // 2️⃣ VALIDAR QTY
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📊 [DEBUG 02] VALIDANDO CANTIDAD \x1b[0m"
-    );
-
-    console.log({
-      qtyOriginal: qty,
-      qtyNumber,
-      isInteger: Number.isInteger(qtyNumber),
-      greaterThanZero: qtyNumber > 0
-    });
-
-    if (
-      !Number.isInteger(qtyNumber) ||
-      qtyNumber <= 0
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ INVALID_QTY \x1b[0m"
-      );
-
+    // 1. Validar cantidad
+    if (!Number.isInteger(qtyNumber) || qtyNumber <= 0) {
       return res.status(400).json({
         success: false,
         code: "INVALID_QTY",
-        message: "qty debe ser un entero mayor que 0"
+        message: "qty debe ser un entero mayor que 0",
       });
-
     }
-
-    console.log("✅ CANTIDAD VALIDADA");
-
-    // =========================================================
-    // 3️⃣ OBTENER CONEXIÓN
-    // =========================================================
-
-    console.log(
-      "\x1b[46m\x1b[30m 🔌 [DEBUG 03] OBTENIENDO DB CLIENT \x1b[0m"
-    );
-
-    console.log("📊 DB POOL ANTES:", {
-      total: db.totalCount,
-      idle: db.idleCount,
-      waiting: db.waitingCount
-    });
 
     client = await db.connect();
 
-    console.log("✅ DB CLIENT OBTENIDO");
-
-    console.log("📊 DB POOL DESPUÉS:", {
-      total: db.totalCount,
-      idle: db.idleCount,
-      waiting: db.waitingCount
-    });
-
-    // =========================================================
-    // 4️⃣ INICIAR TRANSACCIÓN
-    // =========================================================
-
-    console.log(
-      "\x1b[46m\x1b[30m 🔄 [DEBUG 04] INICIANDO TRANSACCIÓN \x1b[0m"
-    );
-
     await client.query("BEGIN");
-
     transactionStarted = true;
 
-    console.log("🟢 BEGIN PUTAWAY");
+    console.log("🔒 Transacción iniciada");
 
-    console.log("🔒 TRANSACTION STARTED:", transactionStarted);
-
-    // =========================================================
-    // 5️⃣ VALIDAR SESIÓN
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 🔍 [DEBUG 05] BUSCANDO PUTAWAY SESSION \x1b[0m"
-    );
-
-    console.log("📋 SESSION ID:", putaway_session_id);
-
-    console.log("🧾 SQL:");
-    console.log(`
-      SELECT id, status, user_id
-      FROM putaway_sessions
-      WHERE id = ${putaway_session_id}
-      FOR UPDATE
-    `);
-
+    // 2. Buscar y bloquear la sesión
     const sessionResult = await client.query(
       `
-      SELECT
-        id,
-        status,
-        user_id
-
+      SELECT id, status, user_id
       FROM putaway_sessions
-
       WHERE id = $1
-
       FOR UPDATE
       `,
-      [
-        putaway_session_id
-      ]
+      [putaway_session_id]
     );
 
-    console.log("📊 SESSION ROWCOUNT:", sessionResult.rowCount);
-    console.log("📊 SESSION ROWS:", sessionResult.rows);
-
     if (sessionResult.rowCount === 0) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ SESSION_NOT_FOUND \x1b[0m"
-      );
-
       throw {
         status: 404,
         code: "SESSION_NOT_FOUND",
-        message: "La sesión no existe"
+        message: "La sesión no existe",
       };
-
     }
 
     const session = sessionResult.rows[0];
 
-    console.log("✅ SESSION OBTENIDA:", session);
+    console.log("📋 SESIÓN:", session);
 
-    console.log("🔍 SESSION DETAILS:", {
-      sessionId: session.id,
-      sessionStatus: session.status,
-      sessionUserId: session.user_id,
-      authenticatedUserId: userId
-    });
-
-    // =========================================================
-    // 6️⃣ VALIDAR PROPIEDAD DE SESIÓN
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 👤 [DEBUG 06] VALIDANDO USUARIO \x1b[0m"
-    );
-
-    console.log("USER ID TOKEN:", userId);
-    console.log("SESSION USER ID:", session.user_id);
-
-    console.log(
-      "¿SON IGUALES?:",
-      Number(session.user_id) === userId
-    );
-
-    if (
-      Number(session.user_id) !==
-      userId
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ SESSION_NOT_OWNED \x1b[0m"
-      );
-
+    if (Number(session.user_id) !== userId) {
       throw {
         status: 403,
         code: "SESSION_NOT_OWNED",
-        message: "La sesión no pertenece al usuario"
+        message: "La sesión no pertenece al usuario",
       };
-
     }
 
-    console.log("✅ LA SESIÓN PERTENECE AL USUARIO");
-
-    // =========================================================
-    // 7️⃣ VALIDAR ESTADO DE SESIÓN
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📋 [DEBUG 07] VALIDANDO ESTADO \x1b[0m"
-    );
-
-    console.log("STATUS ACTUAL:", session.status);
-    console.log("STATUS PERMITIDOS:", ["picking", "putting"]);
-
-    if (
-      ![
-        "picking",
-        "putting"
-      ].includes(session.status)
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ SESSION_NOT_ACTIVE \x1b[0m"
-      );
-
+    if (!["picking", "putting"].includes(session.status)) {
       throw {
         status: 400,
         code: "SESSION_NOT_ACTIVE",
-        message: "La sesión no está activa"
+        message: "La sesión no está activa",
       };
-
     }
 
-    console.log("✅ STATUS DE SESIÓN VÁLIDO");
-
-    // =========================================================
-    // 8️⃣ VALIDAR UBICACIÓN DESTINO
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📍 [DEBUG 08] BUSCANDO STORAGE DESTINO \x1b[0m"
-    );
-
-    console.log("📍 CODE:", to_location_code);
-    console.log("📍 LOCATION TYPE:", "STORAGE");
-
+    // 3. Buscar ubicación STORAGE de destino
     const locationResult =
       await getActiveLocationByCodeAndType(
         client,
@@ -930,633 +930,210 @@ export async function dropPutaway(req, res) {
         "STORAGE"
       );
 
-    console.log("📊 LOCATION ROWCOUNT:", locationResult.rowCount);
-    console.log("📊 LOCATION ROWS:", locationResult.rows);
-
-    if (
-      locationResult.rowCount === 0
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ INVALID_STORAGE_LOCATION \x1b[0m"
-      );
-
+    if (locationResult.rowCount === 0) {
       throw {
         status: 400,
         code: "INVALID_STORAGE_LOCATION",
-        message: "Ubicación destino inválida"
+        message: "Ubicación destino inválida",
       };
-
     }
 
     const toLocation = locationResult.rows[0];
+    const destinationWarehouseId = Number(
+      toLocation.warehouse_id
+    );
 
-    const destinationWarehouseId =
-  Number(toLocation.warehouse_id);
-
-console.log(
-  "🏬 WAREHOUSE DESTINO:",
-  destinationWarehouseId
-);
-
-    console.log("📍 STORAGE DESTINO:", toLocation);
-
- 
-
-    console.log("📊 DATOS DE DESTINO:", {
-      toLocationId: toLocation.id,
-      toLocationCode: toLocation.code,
-      toLocationType: toLocation.location_type,
-      toWarehouseId: toLocation.warehouse_id
+    console.log("📍 DESTINO:", {
+      id: toLocation.id,
+      code: toLocation.code,
+      warehouseId: destinationWarehouseId,
     });
 
-    // =========================================================
-// DEBUG 08 - WAREHOUSE DESTINO
-// =========================================================
-
-console.log(
-  "\x1b[44m\x1b[37m\x1b[1m 🏬 [DEBUG 08] WAREHOUSE DESTINO IDENTIFICADO \x1b[0m"
-);
-
-console.log({
-  destinationWarehouseId,
-  destinationLocationId: Number(toLocation.id),
-  destinationLocationCode: toLocation.code,
-  destinationLocationType: toLocation.location_type
-});
-
-console.log(
-  "ℹ️ El sourceWarehouseId será obtenido de la ubicación USER-HAND real en la sección 9."
-);
-
-    // =========================================================
-// 9️⃣ OBTENER USER-HAND REAL DESDE PUTAWAY_LINES
-// =========================================================
-
-console.log(
-  "\x1b[44m\x1b[37m\x1b[1m 🔍 BUSCANDO DOCK REAL DEL PUTAWAY \x1b[0m"
-);
-
-const userLocationResult = await client.query(
-  `
-  SELECT DISTINCT
-    l.id,
-    l.code,
-    l.warehouse_id,
-    l.location_type
-
-  FROM putaway_lines pl
-
-  INNER JOIN products p
-    ON p.id = pl.product_id
-
-  INNER JOIN locations l
-    ON l.id = pl.to_location_id
-
-  INNER JOIN user_locations ul
-    ON ul.location_id = l.id
-
-  WHERE
-    pl.putaway_session_id = $1
-    AND p.sku = $2
-    AND ul.user_id = $3
-    AND pl.status IN ('picked', 'partial')
-    AND pl.remaining_qty > 0
-    AND l.location_type = 'PICKING'
-    AND l.is_active = true
-  `,
-  [
-    putaway_session_id,
-    product_id,
-    userId
-  ]
-);
-
-console.log(
-  "📦 USER LOCATION ROWCOUNT:",
-  userLocationResult.rowCount
-);
-
-console.table(userLocationResult.rows);
-
-if (userLocationResult.rowCount === 0) {
-  throw {
-    status: 400,
-    code: "USER_LOCATION_NOT_FOUND",
-    message:
-      "No se encontró una ubicación de recogida con unidades pendientes para este producto y usuario."
-  };
-}
-
-// Evitar seleccionar arbitrariamente otro dock.
-if (userLocationResult.rowCount > 1) {
-  throw {
-    status: 409,
-    code: "MULTIPLE_DOCK_LOCATIONS",
-    message:
-      "El producto tiene líneas pendientes en varias ubicaciones de recogida."
-  };
-}
-
-const userLocation = userLocationResult.rows[0];
-
-const dockLocationId = Number(userLocation.id);
-
-const sourceWarehouseId =
-  Number(userLocation.warehouse_id);
-
-console.log(
-  "\x1b[42m\x1b[30m\x1b[1m ✅ USER-HAND REAL IDENTIFICADO \x1b[0m"
-);
-
-console.log({
-  userId,
-  dockLocationId,
-  dockCode: userLocation.code,
-  sourceWarehouseId,
-  destinationWarehouseId
-});
-
-
-    // =========================================================
-    // 🔟 BUSCAR PRODUCTO
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📦 [DEBUG 10] BUSCANDO PRODUCTO \x1b[0m"
+    // 4. Encontrar la ubicación PICKING real del usuario
+    //    donde están las cantidades pendientes.
+    const userLocationResult = await client.query(
+      `
+      SELECT DISTINCT
+        l.id,
+        l.code,
+        l.warehouse_id,
+        l.location_type
+      FROM putaway_lines pl
+      INNER JOIN products p
+        ON p.id = pl.product_id
+      INNER JOIN locations l
+        ON l.id = pl.to_location_id
+      INNER JOIN user_locations ul
+        ON ul.location_id = l.id
+      WHERE pl.putaway_session_id = $1
+        AND p.sku = $2
+        AND ul.user_id = $3
+        AND pl.status IN ('picked', 'partial')
+        AND pl.remaining_qty > 0
+        AND l.location_type = 'PICKING'
+        AND l.is_active = true
+      `,
+      [putaway_session_id, product_id, userId]
     );
 
-    console.log("📥 PRODUCT_ID RECIBIDO:", product_id);
-    console.log("📥 TYPE:", typeof product_id);
-
     console.log(
-      "🔎 Se buscará como SKU en getActiveProductBySku()"
+      "📦 UBICACIONES PICKING ENCONTRADAS:",
+      userLocationResult.rows
     );
 
-    const product =
-      await getActiveProductBySku(
-        client,
-        product_id
-      );
+    if (userLocationResult.rowCount === 0) {
+      throw {
+        status: 400,
+        code: "USER_LOCATION_NOT_FOUND",
+        message:
+          "No se encontró una ubicación de recogida con unidades pendientes para este producto y usuario.",
+      };
+    }
 
-    console.log("📦 RESULTADO BÚSQUEDA PRODUCTO:", product);
+    if (userLocationResult.rowCount > 1) {
+      throw {
+        status: 409,
+        code: "MULTIPLE_DOCK_LOCATIONS",
+        message:
+          "El producto tiene líneas pendientes en varias ubicaciones de recogida.",
+      };
+    }
+
+    const userLocation = userLocationResult.rows[0];
+    const dockLocationId = Number(userLocation.id);
+    const sourceWarehouseId = Number(
+      userLocation.warehouse_id
+    );
+
+    console.log("📍 ORIGEN REAL:", {
+      dockLocationId,
+      code: userLocation.code,
+      sourceWarehouseId,
+    });
+
+    // 5. Buscar el producto activo. product_id llega como SKU.
+    const product = await getActiveProductBySku(
+      client,
+      product_id
+    );
 
     if (!product) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ PRODUCT_NOT_FOUND \x1b[0m"
-      );
-
       throw {
         status: 404,
         code: "PRODUCT_NOT_FOUND",
-        message:
-          "Producto no existe o no está activo"
+        message: "Producto no existe o no está activo",
       };
-
     }
 
     const productId = product.id;
 
-    console.log(
-      "📦 PRODUCTO RESUELTO:",
-      product
-    );
-
-    console.log("📊 PRODUCTO FINAL:", {
+    console.log("✅ PRODUCTO:", {
       id: productId,
       sku: product.sku,
-      description: product.description,
-      uom: product.uom
     });
 
-    console.log("🔍 COMPARACIÓN DE IDENTIFICADORES:", {
-      requestProductId: product_id,
-      databaseProductId: productId,
-      databaseSku: product.sku
-    });
-
-    // =========================================================
-    // 1️⃣1️⃣ BUSCAR LÍNEAS PUTAWAY
-    // =========================================================
-
-    console.log("========================================");
-    console.log("🔍 BUSCANDO LINEAS PUTAWAY");
-    console.log("SESSION:", putaway_session_id);
-    console.log("PRODUCT:", productId);
-    console.log("USER LOCATION:", dockLocationId);
-
-    console.log(
-      "\x1b[45m\x1b[37m\x1b[1m 🔎 [DEBUG 11] DIAGNÓSTICO DE PUTAWAY_LINES \x1b[0m"
-    );
-
-    console.log("========================================");
-
-    console.log("🎯 FILTROS EXACTOS:", {
-      putaway_session_id,
-      productId,
-      dockLocationId,
-      status: ["picked", "partial"]
-    });
-
-    console.log("🔡 TIPOS DE DATOS:", {
-      putaway_session_id: typeof putaway_session_id,
-      productId: typeof productId,
-      dockLocationId: typeof dockLocationId
-    });
-
-    console.log("📍 UBICACIÓN USUARIO:", {
-      id: userLocation.id,
-      code: userLocation.code,
-      warehouse_id: userLocation.warehouse_id
-    });
-
-    console.log("📍 UBICACIÓN DESTINO:", {
-      id: toLocation.id,
-      code: toLocation.code,
-      warehouse_id: toLocation.warehouse_id
-    });
-
-    console.log(
-      "🟨 IMPORTANTE: pl.to_location_id debe coincidir con dockLocationId."
-    );
-
-    console.log(
-      "🟨 No se compara con la ubicación STORAGE destino."
-    );
-
-    console.log(
-      "🧪 SQL PARA REVISAR EN PGADMIN (NO SE EJECUTA):"
-    );
-
-    console.log(`
+    // 6. Buscar y bloquear las líneas pendientes
+    const linesResult = await client.query(
+      `
       SELECT
-        id,
-        putaway_session_id,
-        product_id,
-        from_location_id,
-        to_location_id,
-        picked_qty,
-        remaining_qty,
-        status
-      FROM putaway_lines
-      WHERE putaway_session_id = ${Number(putaway_session_id)}
-        AND product_id = ${Number(productId)}
-      ORDER BY id;
-    `);
-
-    // =========================================================
-    // CONSULTA ORIGINAL SIN MODIFICAR
-    // =========================================================
-
-    const linesResult =
-      await client.query(
-        `
-        SELECT
-          pl.id,
-          pl.putaway_session_id,
-          pl.product_id,
-          pl.from_location_id,
-          pl.to_location_id,
-          pl.picked_qty,
-          pl.remaining_qty
-
-        FROM putaway_lines pl
-
-        WHERE
-          pl.putaway_session_id = $1
-          AND pl.product_id = $2
-          AND pl.to_location_id = $3
-          AND pl.status IN (
-            'picked',
-            'partial'
-          )
-
-        ORDER BY pl.id
-
-        FOR UPDATE
-        `,
-        [
-          putaway_session_id,
-          productId,
-          dockLocationId
-        ]
-      );
-
-    console.log(
-      "📦 LINES ROWCOUNT:",
-      linesResult.rowCount
+        pl.id,
+        pl.putaway_session_id,
+        pl.product_id,
+        pl.from_location_id,
+        pl.to_location_id,
+        pl.picked_qty,
+        pl.remaining_qty
+      FROM putaway_lines pl
+      WHERE pl.putaway_session_id = $1
+        AND pl.product_id = $2
+        AND pl.to_location_id = $3
+        AND pl.status IN ('picked', 'partial')
+      ORDER BY pl.id
+      FOR UPDATE
+      `,
+      [putaway_session_id, productId, dockLocationId]
     );
 
-    console.log(
-      "📦 LINES:",
-      linesResult.rows
-    );
-
-    console.log(
-      "\x1b[44m\x1b[37m 📊 [DEBUG 11] RESULTADOS DE LA CONSULTA \x1b[0m"
-    );
-
-    console.log({
-      rowCount: linesResult.rowCount,
-      sessionIdFilter: putaway_session_id,
-      productIdFilter: productId,
-      toLocationIdFilter: dockLocationId,
-      acceptedStatuses: ["picked", "partial"]
-    });
-
-    console.table(linesResult.rows);
-
-    if (
-      linesResult.rowCount === 0
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m\x1b[1m ❌ NO_LINES_IN_DOCK \x1b[0m"
-      );
-
-      console.log("========================================");
-
-      console.log("🚨 DIAGNÓSTICO DEL ERROR:", {
-        userId,
-        putaway_session_id,
-        product_id,
-        resolvedProductId: productId,
-        productSku: product.sku,
-        dockLocationId,
-        dockCode: userLocation.code,
-        dockWarehouseId: userLocation.warehouse_id,
-        storageCode: toLocation.code,
-        storageWarehouseId: toLocation.warehouse_id,
-        sessionStatus: session.status
-      });
-
-      console.log(
-        "⚠️ POSIBLES CAUSAS:"
-      );
-
-      console.log(
-        "1. Las líneas existen en otra sesión de Putaway."
-      );
-
-      console.log(
-        "2. El product_id no coincide con la línea."
-      );
-
-      console.log(
-        "3. pl.to_location_id es distinto de dockLocationId."
-      );
-
-      console.log(
-        "4. El estado de las líneas no es picked ni partial."
-      );
-
-      console.log(
-        "5. Se obtuvo o creó un USER-HAND distinto del utilizado al recoger."
-      );
-
-      console.log(
-        "↩️ ENTRANDO AL CATCH PARA ROLLBACK"
-      );
-
+    if (linesResult.rowCount === 0) {
       throw {
         status: 400,
         code: "NO_LINES_IN_DOCK",
         message:
-          "No hay líneas disponibles de este producto en el dock"
+          "No hay líneas disponibles de este producto en el dock",
       };
-
     }
 
-    const availableLines =
-      linesResult.rows;
+    const availableLines = linesResult.rows;
 
-    console.log("✅ LÍNEAS PUTAWAY ENCONTRADAS");
-
-    console.table(availableLines);
-
-    // =========================================================
-    // 1️⃣2️⃣ VALIDAR CANTIDAD TOTAL PENDIENTE
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📊 [DEBUG 12] VALIDANDO CANTIDAD PENDIENTE \x1b[0m"
+    const totalRemaining = availableLines.reduce(
+      (total, line) =>
+        total + Number(line.remaining_qty),
+      0
     );
 
-    console.log("📦 LÍNEAS DISPONIBLES:", availableLines.length);
-
-    console.table(
-      availableLines.map(line => ({
-        id: line.id,
-        picked_qty: line.picked_qty,
-        remaining_qty: line.remaining_qty
-      }))
-    );
-
-    const totalRemaining =
-      availableLines.reduce(
-        (
-          total,
-          line
-        ) => {
-
-          return (
-            total +
-            Number(
-              line.remaining_qty
-            )
-          );
-
-        },
-        0
-      );
-
-    console.log(
-      "📦 TOTAL PENDIENTE:",
-      totalRemaining
-    );
-
-    console.log(
-      "📦 CANTIDAD SOLICITADA:",
-      qtyNumber
-    );
-
-    console.log("📊 COMPARACIÓN:", {
+    console.log("📊 CANTIDADES:", {
+      requested: qtyNumber,
       totalRemaining,
-      qtyNumber,
-      difference: totalRemaining - qtyNumber,
-      enoughQuantity: qtyNumber <= totalRemaining
+      linesFound: availableLines.length,
     });
 
-    if (
-      qtyNumber >
-      totalRemaining
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ QTY_EXCEEDS_PENDING_IN_DOCK \x1b[0m"
-      );
-
+    if (qtyNumber > totalRemaining) {
       throw {
         status: 400,
-        code:
-          "QTY_EXCEEDS_PENDING_IN_DOCK",
+        code: "QTY_EXCEEDS_PENDING_IN_DOCK",
         message:
-          "Cantidad mayor que el total pendiente en dock"
+          "Cantidad mayor que el total pendiente en dock",
       };
-
     }
 
-    console.log("✅ CANTIDAD SUFICIENTE EN DOCK");
+    // 7. Consumir putaway_lines y crear sus respectivos
+    //    putaway_drop_lines. Guardamos cada ID para el historial.
+    let qtyToDrop = qtyNumber;
+    const createdDropLines = [];
 
-    // =========================================================
-    // 1️⃣3️⃣ CONSUMIR LÍNEAS
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📦 [DEBUG 13] CONSUMIENDO PUTAWAY_LINES \x1b[0m"
-    );
-
-    let qtyToDrop =
-      qtyNumber;
-
-    console.log("📦 CANTIDAD INICIAL:", qtyToDrop);
-    console.log("📋 TOTAL LÍNEAS:", availableLines.length);
-
-    for (
-      const line
-      of availableLines
-    ) {
-
-      console.log("========================================");
-      console.log("🔄 PROCESANDO LÍNEA:", line.id);
-
-      console.log("📦 DATOS DE LA LÍNEA:", {
-        lineId: line.id,
-        pickedQty: line.picked_qty,
-        remainingQty: line.remaining_qty,
-        fromLocationId: line.from_location_id,
-        toLocationId: line.to_location_id,
-        qtyToDrop
-      });
-
-      if (
-        qtyToDrop <= 0
-      ) {
-
-        console.log(
-          "⏹️ YA NO QUEDA CANTIDAD POR PROCESAR"
-        );
-
+    for (const line of availableLines) {
+      if (qtyToDrop <= 0) {
         break;
-
       }
 
-      const currentRemaining =
-        Number(
-          line.remaining_qty
-        );
+      const currentRemaining = Number(line.remaining_qty);
 
-      console.log(
-        "📊 CURRENT REMAINING:",
-        currentRemaining
+      if (currentRemaining <= 0) {
+        continue;
+      }
+
+      const take = Math.min(
+        currentRemaining,
+        qtyToDrop
       );
 
-      if (
-        currentRemaining <= 0
-      ) {
-
-        console.log(
-          "⏭️ LÍNEA SIN CANTIDAD PENDIENTE:",
-          line.id
-        );
-
-        continue;
-
-      }
-
-      const take =
-        Math.min(
-          currentRemaining,
-          qtyToDrop
-        );
-
-      const newRemaining =
-        currentRemaining -
-        take;
-
+      const newRemaining = currentRemaining - take;
       const newStatus =
-        newRemaining === 0
-          ? "completed"
-          : "partial";
+        newRemaining === 0 ? "completed" : "partial";
 
-      console.log("========================================");
-      console.log("📦 CONSUMIENDO PUTAWAY LINE");
-
-      console.log({
-        lineId: line.id,
+      console.log("🔄 PROCESANDO PUTAWAY LINE:", {
+        putawayLineId: line.id,
         currentRemaining,
         take,
         newRemaining,
-        newStatus
-      });
-
-      // =======================================================
-      // ACTUALIZAR PUTAWAY LINE
-      // =======================================================
-
-      console.log(
-        "\x1b[44m\x1b[37m 🛠️ [DEBUG 13] UPDATE PUTAWAY_LINE \x1b[0m"
-      );
-
-      console.log("📤 UPDATE DATA:", {
-        id: line.id,
-        remaining_qty: newRemaining,
-        status: newStatus
+        newStatus,
       });
 
       await client.query(
         `
         UPDATE putaway_lines
-
-        SET
-          remaining_qty = $1,
-          status = $2,
-          updated_at = NOW()
-
+        SET remaining_qty = $1,
+            status = $2,
+            updated_at = NOW()
         WHERE id = $3
         `,
-        [
-          newRemaining,
-          newStatus,
-          line.id
-        ]
+        [newRemaining, newStatus, line.id]
       );
 
-      console.log("✅ PUTAWAY LINE ACTUALIZADA:", line.id);
-
-      // =======================================================
-      // TRAZABILIDAD DEL DROP
-      // =======================================================
-
-      console.log(
-        "\x1b[44m\x1b[37m 🧾 [DEBUG 13] INSERT PUTAWAY_DROP_LINES \x1b[0m"
-      );
-
-      console.log("📤 DROP LINE DATA:", {
-        putaway_session_id,
-        putaway_line_id: line.id,
-        product_id: productId,
-        to_location_id: toLocation.id,
-        qty_dropped: take,
-        status: "confirmed",
-        created_by_user_id: userId
-      });
-
-      await client.query(
+      // RETURNING permite obtener el ID REAL de esta fila.
+      const dropLineResult = await client.query(
         `
-        INSERT INTO putaway_drop_lines
-        (
+        INSERT INTO putaway_drop_lines (
           putaway_session_id,
           putaway_line_id,
           product_id,
@@ -1565,17 +1142,8 @@ console.log({
           status,
           created_by_user_id
         )
-
-        VALUES
-        (
-          $1,
-          $2,
-          $3,
-          $4,
-          $5,
-          'confirmed',
-          $6
-        )
+        VALUES ($1, $2, $3, $4, $5, 'confirmed', $6)
+        RETURNING id, qty_dropped
         `,
         [
           putaway_session_id,
@@ -1583,488 +1151,178 @@ console.log({
           productId,
           toLocation.id,
           take,
-          userId
+          userId,
         ]
       );
 
-      console.log("✅ PUTAWAY DROP LINE INSERTADA");
+      const dropLine = dropLineResult.rows[0];
 
-      qtyToDrop -= take;
-
-      console.log("📊 DESPUÉS DE LA LÍNEA:", {
-        lineId: line.id,
-        quantityTaken: take,
-        remainingToDrop: qtyToDrop
+      createdDropLines.push({
+        id: dropLine.id,
+        qty: Number(dropLine.qty_dropped),
       });
 
+      console.log("✅ PUTAWAY DROP LINE CREADA:", {
+        dropLineId: dropLine.id,
+        putawayLineId: line.id,
+        qtyDropped: dropLine.qty_dropped,
+      });
+
+      qtyToDrop -= take;
     }
 
-    // =========================================================
-    // 1️⃣4️⃣ VALIDACIÓN EXTRA
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📊 [DEBUG 14] VALIDACIÓN FINAL \x1b[0m"
-    );
-
-    console.log("📦 QTY TO DROP RESTANTE:", qtyToDrop);
-
-    if (
-      qtyToDrop > 0
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m ❌ QTY_EXCEEDS_PENDING_IN_DOCK \x1b[0m"
-      );
-
+    if (qtyToDrop > 0) {
       throw {
         status: 400,
-        code:
-          "QTY_EXCEEDS_PENDING_IN_DOCK",
+        code: "QTY_EXCEEDS_PENDING_IN_DOCK",
         message:
-          "No hay suficiente cantidad pendiente en el dock"
+          "No hay suficiente cantidad pendiente en el dock",
       };
-
     }
 
-    console.log("✅ TODAS LAS CANTIDADES FUERON PROCESADAS");
-
-    // =========================================================
-    // 1️⃣5️⃣ MOVER INVENTARIO
-    // =========================================================
-
-    console.log(
-      "\x1b[45m\x1b[37m\x1b[1m 🚚 [DEBUG 15] MOVIENDO INVENTARIO \x1b[0m"
-    );
-
-    console.log("========================================");
-    console.log("🚚 MOVIENDO INVENTARIO PUTAWAY");
-
-    console.log({
-      warehouseId: sourceWarehouseId,
-      productSku: product.sku,
-      fromLocationId: dockLocationId,
-      toLocationId: toLocation.id,
-      qty: qtyNumber
-    });
-
-    console.log("📍 MOVIMIENTO COMPLETO:", {
-      from: {
-        locationId: dockLocationId,
-        locationCode: userLocation.code,
-        warehouseId: userLocation.warehouse_id
-      },
-      to: {
-        locationId: toLocation.id,
-        locationCode: toLocation.code,
-        warehouseId: toLocation.warehouse_id
-      },
-      product: {
-        id: productId,
-        sku: product.sku
-      },
-      qty: qtyNumber
-    });
-
-    await moveInventoryBetweenLocations(
-      client,
-      {
-        warehouseId:
-          sourceWarehouseId,
-
-        productSku:
-          product.sku,
-
-        fromLocationId:
-          dockLocationId,
-
-        toLocationId:
-          toLocation.id,
-
-        qty:
-          qtyNumber
-      }
-    );
-
-    console.log("✅ INVENTARIO MOVIDO CORRECTAMENTE");
-
-    // =========================================================
-    // 1️⃣6️⃣ REGISTRAR INVENTORY MOVEMENT
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 🧾 [DEBUG 16] INVENTORY MOVEMENT \x1b[0m"
-    );
-
-    console.log("📤 MOVEMENT DATA:", {
+    // 8. Mover la cantidad TOTAL una sola vez.
+    console.log("🚚 MOVIENDO INVENTARIO:", {
       productSku: product.sku,
       fromLocationId: dockLocationId,
       toLocationId: toLocation.id,
       qty: qtyNumber,
-      movementType: "MOVE",
-      referenceType: "PUTAWAY",
-      referenceId: String(putaway_session_id),
-      createdBy: userId,
-      note: `Putaway drop a ubicación ${toLocation.code}`
     });
 
-    await createInventoryMovement(
-      client,
-      {
-        productSku:
-          product.sku,
+    await moveInventoryBetweenLocations(client, {
+      warehouseId: sourceWarehouseId,
+      productSku: product.sku,
+      fromLocationId: dockLocationId,
+      toLocationId: toLocation.id,
+      qty: qtyNumber,
+    });
 
-        fromLocationId:
-          dockLocationId,
+    console.log("✅ INVENTARIO MOVIDO CORRECTAMENTE");
 
-        toLocationId:
-          toLocation.id,
+    // 9. Crear UN movimiento por cada putaway_drop_lines.
+    //    Cada referenceId apunta al ID de su drop line.
+    for (const dropLine of createdDropLines) {
+      console.log("🧾 REGISTRANDO INVENTORY MOVEMENT:", {
+        movementType: "PUT AWAY",
+        referenceType: "putaway_drop_lines",
+        referenceId: String(dropLine.id),
+        qty: dropLine.qty,
+        fromLocationId: dockLocationId,
+        toLocationId: toLocation.id,
+      });
 
-        qty:
-          qtyNumber,
-
-        movementType:
-          "MOVE",
-
-        referenceType:
-          "PUTAWAY",
-
-        referenceId:
-          String(
-            putaway_session_id
-          ),
-
-        createdBy:
-          userId,
-
+      await createInventoryMovement(client, {
+        productSku: product.sku,
+        fromLocationId: dockLocationId,
+        toLocationId: toLocation.id,
+        qty: dropLine.qty,
+        movementType: "PUT AWAY",
+        referenceType: "putaway_drop_lines",
+        referenceId: String(dropLine.id),
+        createdBy: userId,
         note:
-          `Putaway drop a ubicación ${toLocation.code}`
-      }
-    );
+          `Putaway drop ${dropLine.id} a ubicación ${toLocation.code}`,
+      });
 
-    console.log("✅ INVENTORY MOVEMENT REGISTRADO");
-
-    // =========================================================
-    // 1️⃣7️⃣ CERRAR SESIÓN SI NO QUEDAN PENDIENTES
-    // =========================================================
-
-    console.log(
-      "\x1b[44m\x1b[37m 📋 [DEBUG 17] VALIDANDO FINALIZACIÓN DE SESIÓN \x1b[0m"
-    );
-
-    console.log(
-      "🔍 VERIFICANDO SI EXISTEN LÍNEAS picked O partial"
-    );
-
-    console.log("📋 SESSION:", putaway_session_id);
-
-    const sessionUpdateResult =
-      await client.query(
-        `
-        UPDATE putaway_sessions
-
-        SET
-          status = 'completed',
-          completed_at = NOW()
-
-        WHERE
-          id = $1
-
-          AND NOT EXISTS
-          (
-            SELECT 1
-
-            FROM putaway_lines
-
-            WHERE
-              putaway_session_id = $1
-              AND status IN (
-                'picked',
-                'partial'
-              )
-          )
-
-        RETURNING
-          id,
-          status,
-          completed_at
-        `,
-        [
-          putaway_session_id
-        ]
+      console.log(
+        "✅ INVENTORY MOVEMENT REGISTRADO PARA DROP LINE:",
+        dropLine.id
       );
+    }
 
-    console.log("📊 SESSION UPDATE ROWCOUNT:",
-      sessionUpdateResult.rowCount
+    // 10. Completar sesión si ya no quedan líneas pendientes
+    const sessionUpdateResult = await client.query(
+      `
+      UPDATE putaway_sessions
+      SET status = 'completed',
+          completed_at = NOW()
+      WHERE id = $1
+        AND NOT EXISTS (
+          SELECT 1
+          FROM putaway_lines
+          WHERE putaway_session_id = $1
+            AND status IN ('picked', 'partial')
+        )
+      RETURNING id, status, completed_at
+      `,
+      [putaway_session_id]
     );
 
-    console.log("📊 SESSION UPDATE ROWS:",
-      sessionUpdateResult.rows
-    );
-
-    if (
-      sessionUpdateResult.rowCount > 0
-    ) {
-
+    if (sessionUpdateResult.rowCount > 0) {
       console.log(
         "✅ PUTAWAY SESSION COMPLETADA:",
         sessionUpdateResult.rows[0]
       );
-
     } else {
-
       console.log(
         "📦 PUTAWAY SESSION AÚN TIENE LÍNEAS PENDIENTES"
       );
-
     }
 
-    // =========================================================
-    // 1️⃣8️⃣ COMMIT
-    // =========================================================
-
-    console.log(
-      "\x1b[46m\x1b[30m 💾 [DEBUG 18] EJECUTANDO COMMIT \x1b[0m"
-    );
-
-    console.log("📊 DATOS ANTES DEL COMMIT:", {
-      transactionStarted,
-      putaway_session_id,
-      productId,
-      qtyNumber,
-      dockLocationId,
-      toLocationId: toLocation.id
-    });
-
-    await client.query(
-      "COMMIT"
-    );
-
+    // 11. Confirmar líneas, inventario e historial juntos
+    await client.query("COMMIT");
     transactionStarted = false;
 
-    console.log(
-      "\x1b[42m\x1b[30m\x1b[1m ✅ COMMIT COMPLETADO \x1b[0m"
-    );
-
-    console.log("========================================");
-    console.log("✅ DROP PUTAWAY COMPLETADO");
-    console.log("========================================");
-
-    // =========================================================
-    // 1️⃣9️⃣ RESPUESTA
-    // =========================================================
-
-    console.log(
-      "\x1b[42m\x1b[30m 📤 [DEBUG 19] RESPUESTA EXITOSA \x1b[0m"
-    );
-
-    console.log("📦 RESPUESTA:", {
-      session,
-      dock_location_id: dockLocationId,
-      to_location: toLocation,
-      product_id: productId,
-      product_sku: product.sku,
-      qty: qtyNumber
+    console.log("✅ COMMIT COMPLETADO:", {
+      sessionId: putaway_session_id,
+      productSku: product.sku,
+      qtyMoved: qtyNumber,
+      dropLineIds: createdDropLines.map(
+        (dropLine) => dropLine.id
+      ),
     });
 
     return res.status(200).json({
-
       success: true,
-
-      message:
-        "Putaway completado correctamente",
-
+      message: "Putaway completado correctamente",
       data: {
-
         session,
-
-        dock_location_id:
-          dockLocationId,
-
-        to_location:
-          toLocation,
-
-        product_id:
-          productId,
-
-        product_sku:
-          product.sku,
-
-        qty:
-          qtyNumber
-
-      }
-
+        dock_location_id: dockLocationId,
+        to_location: toLocation,
+        product_id: productId,
+        product_sku: product.sku,
+        qty: qtyNumber,
+      },
     });
-
   } catch (error) {
-
-    // =========================================================
-    // 🔴 ROLLBACK
-    // =========================================================
-
-    console.log(
-      "\x1b[41m\x1b[37m\x1b[1m ❌ [DEBUG ERROR] DROP PUTAWAY FAILED \x1b[0m"
-    );
-
-    console.log("========================================");
-
-    console.log("🚨 ERROR DETAILS:", {
+    console.error("❌ PUTAWAY DROP ERROR:", {
       status: error?.status,
       code: error?.code,
       message: error?.message,
       detail: error?.detail,
-      hint: error?.hint,
-      constraint: error?.constraint,
-      table: error?.table,
-      column: error?.column
     });
 
-    console.log("📊 TRANSACTION STATE:", {
-      clientExists: Boolean(client),
-      transactionStarted
-    });
-
-    console.log("📋 REQUEST QUE FALLÓ:", {
-      userId: req.user?.id,
-      putaway_session_id: req.body?.putaway_session_id,
-      product_id: req.body?.product_id,
-      to_location_code: req.body?.to_location_code,
-      qty: req.body?.qty
-    });
-
-    if (
-      client &&
-      transactionStarted
-    ) {
-
+    if (client && transactionStarted) {
       try {
-
-        console.log(
-          "\x1b[43m\x1b[30m ↩️ EJECUTANDO ROLLBACK \x1b[0m"
-        );
-
-        await client.query(
-          "ROLLBACK"
-        );
-
-        console.log(
-          "↩️ ROLLBACK DROP PUTAWAY COMPLETADO"
-        );
-
-      } catch (
-        rollbackError
-      ) {
-
+        await client.query("ROLLBACK");
+        console.log("↩️ ROLLBACK DROP PUTAWAY COMPLETADO");
+      } catch (rollbackError) {
         console.error(
           "❌ ERROR HACIENDO ROLLBACK DROP PUTAWAY:",
           rollbackError
         );
-
       }
-
     }
 
-    console.error("========================================");
-    console.error("❌ PUTAWAY DROP ERROR");
-    console.error("ERROR:", error);
-    console.error("========================================");
-
-    // =========================================================
-    // ERRORES CONTROLADOS
-    // =========================================================
-
-    if (
-      error?.status &&
-      error?.code
-    ) {
-
-      console.log(
-        "\x1b[41m\x1b[37m 📤 ERROR CONTROLADO \x1b[0m"
-      );
-
-      console.log({
-        status: error.status,
-        code: error.code,
-        message: error.message
-      });
-
-      return res
-        .status(
-          error.status
-        )
-        .json({
-
-          success: false,
-
-          code:
-            error.code,
-
-          message:
-            error.message
-
-        });
-
-    }
-
-    // =========================================================
-    // ERROR NO CONTROLADO
-    // =========================================================
-
-    console.log(
-      "\x1b[41m\x1b[37m 📤 ERROR 500 \x1b[0m"
-    );
-
-    return res
-      .status(500)
-      .json({
-
+    if (error?.status && error?.code) {
+      return res.status(error.status).json({
         success: false,
-
-        code:
-          "SERVER_ERROR",
-
-        message:
-          "Error interno procesando putaway"
-
+        code: error.code,
+        message: error.message,
       });
-
-  } finally {
-
-    // =========================================================
-    // 🔓 SIEMPRE LIBERAR CONEXIÓN
-    // =========================================================
-
-    console.log(
-      "\x1b[45m\x1b[37m 🔚 [DEBUG FINAL] FINALIZANDO DROP PUTAWAY \x1b[0m"
-    );
-
-    console.log("📊 DB POOL ANTES DE LIBERAR:", {
-      total: db.totalCount,
-      idle: db.idleCount,
-      waiting: db.waitingCount
-    });
-
-    if (client) {
-
-      client.release();
-
-      console.log(
-        "🔚 DROP PUTAWAY DB CLIENT LIBERADO"
-      );
-
     }
 
-    console.log("📊 DB POOL FINAL:", {
-      total: db.totalCount,
-      idle: db.idleCount,
-      waiting: db.waitingCount
+    return res.status(500).json({
+      success: false,
+      code: "SERVER_ERROR",
+      message: "Error interno procesando putaway",
     });
-
+  } finally {
+    if (client) {
+      client.release();
+      console.log("🔓 DB CLIENT LIBERADO");
+    }
   }
-
 }
-
 
 // GET ALL PENDING PUTAWAY LINES FOR A USER
 export async function getPendingPutawayDrop(req, res) {

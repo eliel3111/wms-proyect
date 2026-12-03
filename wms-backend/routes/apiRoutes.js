@@ -12,7 +12,7 @@ import inventoryCount from "./inventoryCount.js"
 import inspectionRoutes from "./inspectionRoutes.js";
 import returnsRoutes from "./returnsRoutes.js";
 import settingsRoutes from "./settingsRoutes.js";
-
+import instagramWebhookRoutes from "./instagramWebhookRoutes.js";
 
 
 const router = express.Router();
@@ -37,5 +37,6 @@ router.use(
     returnsRoutes
 );
 router.use("/settings", settingsRoutes);
+router.use("/crm/instagram", instagramWebhookRoutes);
 
 export default router;

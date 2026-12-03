@@ -283,7 +283,7 @@ export default function InventoryActiveSessionView({
       openModal({
         title:
           data.title ||
-          "✅ INVENTARIO FINALIZADO",
+          "INVENTARIO FINALIZADO",
 
         message:
           data.message ||

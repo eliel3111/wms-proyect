@@ -217,7 +217,7 @@ const fetchData = async () => {
             setPickings([]);
 
             openModal({
-                title: "✅ TODO DESPACHADO",
+                title: "TODO DESPACHADO",
 
                 message:
                     result.message ||
@@ -394,7 +394,7 @@ const fetchData = async () => {
             );
 
             openModal({
-                title: "✅ TODO DESPACHADO",
+                title: "TODO DESPACHADO",
 
                 message:
                     backendError.message ||

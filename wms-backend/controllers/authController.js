@@ -95,20 +95,25 @@ export async function login(req, res) {
   try {
     const { email, password } = req.body;
 
-    // 1️⃣ Validar campos
-    if (!email || !password) {
-      return res.status(400).json({ message: "Email and password are required" });
+    // 1. Validar campos
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password
+    ) {
+      return res.status(400).json({
+        message: "Email and password are required",
+      });
     }
 
-  
-
-
-    // 2️⃣ Normalizar email
+    // 2. Normalizar email
     const normalizedEmail = email.trim().toLowerCase();
 
-    // 3️⃣ Buscar usuario por email
+    // 3. Buscar únicamente usuarios activos
     const userResult = await authDb.query(
-      `SELECT 
+      `
+      SELECT
         id,
         email,
         full_name,
@@ -116,79 +121,88 @@ export async function login(req, res) {
         password_hash,
         permissions
       FROM users
-      WHERE email = $1`,
+      WHERE email = $1
+        AND is_active IS TRUE
+      `,
       [normalizedEmail]
     );
 
-
-
-
     if (userResult.rows.length === 0) {
-      return res.status(401).json({ message: "Invalid email or password" });
+      return res.status(401).json({
+        message: "Invalid email or password",
+      });
     }
 
     const user = userResult.rows[0];
 
-    console.log(user);
-
-    // 4️⃣ Comparar contraseña con bcrypt
-    const passwordMatch = await bcrypt.compare(password, user.password_hash);
+    // 4. Comprobar contraseña
+    const passwordMatch = await bcrypt.compare(
+      password,
+      user.password_hash
+    );
 
     if (!passwordMatch) {
-      return res.status(401).json({ message: "Invalid email or password" });
+      return res.status(401).json({
+        message: "Invalid email or password",
+      });
     }
 
-    // 5️⃣ Generar Access Token
+    // 5. Generar access token
     const accessToken = jwt.sign(
       { id: user.id, role: user.role },
       process.env.JWT_SECRET,
       { expiresIn: ACCESS_TOKEN_EXPIRES_IN }
     );
 
-    // 6️⃣ Generar Refresh Token
+    // 6. Generar refresh token
     const refreshToken = jwt.sign(
       { id: user.id },
       process.env.REFRESH_TOKEN_SECRET,
       { expiresIn: `${REFRESH_TOKEN_EXPIRES_IN_DAYS}d` }
     );
 
-    // Calcular expiración del refresh token
     const refreshExpiresAt = new Date();
-    refreshExpiresAt.setDate(refreshExpiresAt.getDate() + REFRESH_TOKEN_EXPIRES_IN_DAYS);
+    refreshExpiresAt.setDate(
+      refreshExpiresAt.getDate() + REFRESH_TOKEN_EXPIRES_IN_DAYS
+    );
 
-    // 7️⃣ Guardar refresh token en DB
+    // 7. Guardar refresh token y fecha del último acceso
     await authDb.query(
-      `UPDATE users
-       SET refresh_token = $1,
-           refresh_token_expires_at = $2,
-           last_login = NOW()
-       WHERE id = $3`,
+      `
+      UPDATE users
+      SET refresh_token = $1,
+          refresh_token_expires_at = $2,
+          last_login = NOW()
+      WHERE id = $3
+        AND is_active IS TRUE
+      `,
       [refreshToken, refreshExpiresAt, user.id]
     );
 
-    // 8️⃣ Remover password del objeto
+    // 8. Quitar el hash de la respuesta
     delete user.password_hash;
 
-    // 9️⃣ ENVIAR REFRESH TOKEN COMO COOKIE
+    // 9. Enviar refresh token en una cookie HTTP-only
     res.cookie("refreshToken", refreshToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production", // solo HTTPS en prod
-    sameSite: "strict",
-    maxAge: REFRESH_TOKEN_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000,
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "strict",
+      maxAge:
+        REFRESH_TOKEN_EXPIRES_IN_DAYS * 24 * 60 * 60 * 1000,
     });
 
-    // 🔟 Respuesta final SIN refresh token en JSON
-    return res.json({
-    message: "Login successful",
-    user,
-    accessToken,
+    // 10. Responder sin incluir el refresh token en el JSON
+    return res.status(200).json({
+      message: "Login successful",
+      user,
+      accessToken,
     });
-
-    
-
   } catch (error) {
     console.error("LOGIN ERROR:", error);
-    return res.status(500).json({ message: "Internal Server Error" });
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
   }
 }
 

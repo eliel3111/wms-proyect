@@ -957,7 +957,7 @@ const handleSaveInventoryAdjustment = async () => {
         openModal({
             title:
                 res.data.title ||
-                "✅ INVENTARIO ACTUALIZADO",
+                "INVENTARIO ACTUALIZADO",
 
             message:
                 res.data.message ||
@@ -1110,7 +1110,7 @@ const handleSaveInventoryAdjustment = async () => {
 openModal({
     title:
         result.title ||
-        "✅ INVENTARIO AGREGADO",
+        "INVENTARIO AGREGADO",
 
     message:
         result.message ||

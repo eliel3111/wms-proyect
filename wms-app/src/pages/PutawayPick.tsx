@@ -38,6 +38,8 @@ export default function PutawayPickPage() {
   const [currentProduct, setCurrentProduct] = useState<ScannedProduct | null>(null);
 
   const [loading, setLoading] = useState(true);
+  const savingRef = useRef(false);
+  const [isSaving, setIsSaving] = useState(false);
   // 📍 Ubicación seleccionada
   const [selectedLocation, setSelectedLocation] = useState<ProductLocation | null>(null);
   const [productScanned, setProductScanned] = useState<boolean>(false);
@@ -251,17 +253,22 @@ export default function PutawayPickPage() {
 
   // 💾 Guardar
   async function onSave() {
+    // El ref bloquea un segundo clic antes del siguiente render de React.
+    if (savingRef.current) return;
     if (!currentProduct || !selectedLocation) return;
 
     const qtyNumber = Number(qty);
 
-    if (!qty || qtyNumber <= 0) {
+    if (!qty || !Number.isInteger(qtyNumber) || qtyNumber <= 0) {
       openModal({
         title: "Cantidad inválida",
         message: "Ingrese una cantidad válida."
       });
       return;
     }
+
+    savingRef.current = true;
+    setIsSaving(true);
 
     try {
       await savePutawayLine({
@@ -277,7 +284,8 @@ export default function PutawayPickPage() {
 
     } catch (error: any) {
 
-      const code = error?.response?.data?.error?.code;
+      const code = error?.response?.data?.error?.code
+        ?? error?.response?.data?.error;
 
       if (code === "QTY_EXCEEDS_RECEIVING") {
         openModal({
@@ -290,6 +298,9 @@ export default function PutawayPickPage() {
           message: "No se pudo guardar el putaway."
         });
       }
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
     }
   }
 
@@ -363,6 +374,7 @@ export default function PutawayPickPage() {
     currentProduct &&
     selectedLocation &&
     qty &&
+    Number.isInteger(Number(qty)) &&
     Number(qty) > 0 &&
     Number(qty) <= Number(selectedLocation.qty_available)
   );
@@ -486,8 +498,11 @@ export default function PutawayPickPage() {
               type="button"
               className="btn btn-save pop-in"
               onClick={onSave}
+              disabled={isSaving}
+              aria-busy={isSaving}
+              style={isSaving ? { cursor: "wait", opacity: 0.65 } : undefined}
             >
-              Guardar
+              {isSaving ? "Guardando..." : "Guardar"}
             </button>
           )}
 

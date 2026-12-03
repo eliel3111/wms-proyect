@@ -154,98 +154,280 @@ export async function startingTransfer(req, res) {
     }
 }
 
-
 export async function scanPutawayCode(req, res) {
     try {
-        const { code, current_location_id } = req.body;
+        const {
+            code,
+            current_location_id,
+            warehouse_id
+        } = req.body;
 
-        console.log("SE LEYO ESTE CODIGO:", code, "UBICACION:", current_location_id);
+        console.log("📡 CÓDIGO LEÍDO:", code);
+        console.log("📍 UBICACIÓN ACTUAL:", current_location_id);
+        console.log("🏬 ALMACÉN DE ORIGEN:", warehouse_id);
 
-        if (!code) {
+        if (typeof code !== "string" || !code.trim()) {
             return res.status(400).json({
                 success: false,
+                code: "CODE_REQUIRED",
                 message: "Código requerido"
+            });
+        }
+
+        const originWarehouseId = Number(warehouse_id);
+
+        if (
+            !Number.isInteger(originWarehouseId) ||
+            originWarehouseId <= 0
+        ) {
+            return res.json({
+                success: false,
+                code: "NO_ORIGIN_WAREHOUSE",
+                message: "Primero seleccione el almacén de origen."
             });
         }
 
         const normalized = code.trim().toUpperCase();
 
         /* ======================================
-           1️⃣ ¿ES UNA UBICACIÓN?
+           1️⃣ VALIDAR ALMACÉN DE ORIGEN
         ====================================== */
-        const locationResult = await getActiveStorageLocationByCode(db, normalized);
+        const warehouseResult = await db.query(
+            `
+            SELECT id, code, name
+            FROM warehouses
+            WHERE id = $1
+              AND status = 'ACTIVE'
+            LIMIT 1
+            `,
+            [originWarehouseId]
+        );
+
+        if (warehouseResult.rowCount === 0) {
+            return res.json({
+                success: false,
+                code: "INVALID_ORIGIN_WAREHOUSE",
+                message:
+                    "El almacén de origen no existe o no está activo."
+            });
+        }
+
+        const originWarehouse = warehouseResult.rows[0];
+
+        /* ======================================
+           2️⃣ ¿EL CÓDIGO ES UNA UBICACIÓN?
+        ====================================== */
+        const locationResult = await db.query(
+            `
+            SELECT
+                l.id,
+                l.code,
+                l.warehouse_id,
+                l.is_active,
+                l.location_type,
+                w.name AS warehouse_name,
+                w.status AS warehouse_status
+            FROM locations l
+            JOIN warehouses w
+              ON w.id = l.warehouse_id
+            WHERE UPPER(l.code) = $1
+            ORDER BY
+                CASE
+                    WHEN l.warehouse_id = $2 THEN 0
+                    ELSE 1
+                END,
+                l.id
+            LIMIT 1
+            `,
+            [normalized, originWarehouseId]
+        );
 
         if (locationResult.rowCount > 0) {
+            const location = locationResult.rows[0];
+
+            // Primero informar claramente si pertenece a otro almacén.
+            if (
+                Number(location.warehouse_id) !== originWarehouseId
+            ) {
+                return res.json({
+                    success: false,
+                    code: "LOCATION_NOT_IN_ORIGIN_WAREHOUSE",
+                    message:
+                        `La ubicación ${location.code} pertenece al almacén ` +
+                        `"${location.warehouse_name}". ` +
+                        `Debe escanear una ubicación del almacén de origen ` +
+                        `"${originWarehouse.name}".`
+                });
+            }
+
+            if (
+                location.is_active !== true ||
+                location.warehouse_status !== "ACTIVE" ||
+                location.location_type !== "STORAGE"
+            ) {
+                return res.json({
+                    success: false,
+                    code: "LOCATION_NOT_AVAILABLE",
+                    message:
+                        `La ubicación ${location.code} no está disponible ` +
+                        "para este traslado. Verifique que esté activa y sea de tipo STORAGE."
+                });
+            }
+
             return res.json({
                 success: true,
                 type: "location",
-                location: locationResult.rows[0]
+                location: {
+                    id: location.id,
+                    code: location.code,
+                    warehouse_id: location.warehouse_id
+                }
             });
         }
 
         /* ======================================
-           2️⃣ ¿ES UN PRODUCTO?
+           3️⃣ ¿EL CÓDIGO ES UN PRODUCTO?
         ====================================== */
-    const productResult = await db.query(`
-  SELECT DISTINCT
-    p.id,
-    p.sku,
-    p.description,
-    p.uom
-  FROM products p
-  LEFT JOIN product_barcodes pb
-    ON pb.product_sku = p.sku
-  WHERE UPPER(pb.barcode) = $1
-     OR UPPER(p.sku) = $1
-  LIMIT 1
-`, [normalized]);
+        const productResult = await db.query(
+            `
+            SELECT DISTINCT
+                p.id,
+                p.sku,
+                p.description,
+                p.uom
+            FROM products p
+            LEFT JOIN product_barcodes pb
+              ON pb.product_sku = p.sku
+            WHERE UPPER(pb.barcode) = $1
+               OR UPPER(p.sku) = $1
+            LIMIT 1
+            `,
+            [normalized]
+        );
 
         if (productResult.rowCount === 0) {
             return res.json({
                 success: false,
                 code: "INVALID_CODE",
-                message: "El código no corresponde a una ubicación ni a un producto"
+                message:
+                    "El código no corresponde a una ubicación ni a un producto."
             });
         }
 
         /* ======================================
-           3️⃣ PRODUCTO SIN UBICACIÓN ESCANEADA
+           4️⃣ VALIDAR UBICACIÓN YA ESCANEADA
         ====================================== */
         if (!current_location_id) {
             return res.json({
                 success: false,
                 code: "NO_LOCATION",
-                message: "Primero escanea una ubicación"
+                message: "Primero escanea una ubicación."
             });
         }
 
-        const product = productResult.rows[0];
+        const currentLocationId = Number(current_location_id);
+
+        if (
+            !Number.isInteger(currentLocationId) ||
+            currentLocationId <= 0
+        ) {
+            return res.json({
+                success: false,
+                code: "LOCATION_NOT_AVAILABLE",
+                message:
+                    "La ubicación escaneada no es válida. Escanéela nuevamente."
+            });
+        }
+
+        const currentLocationResult = await db.query(
+            `
+            SELECT
+                l.id,
+                l.code,
+                l.warehouse_id,
+                l.is_active,
+                l.location_type,
+                w.name AS warehouse_name,
+                w.status AS warehouse_status
+            FROM locations l
+            JOIN warehouses w
+              ON w.id = l.warehouse_id
+            WHERE l.id = $1
+            LIMIT 1
+            `,
+            [currentLocationId]
+        );
+
+        if (currentLocationResult.rowCount === 0) {
+            return res.json({
+                success: false,
+                code: "LOCATION_NOT_AVAILABLE",
+                message:
+                    "La ubicación escaneada ya no existe. Escanee una ubicación válida."
+            });
+        }
+
+        const currentLocation = currentLocationResult.rows[0];
+
+        if (
+            Number(currentLocation.warehouse_id) !== originWarehouseId
+        ) {
+            return res.json({
+                success: false,
+                code: "LOCATION_NOT_IN_ORIGIN_WAREHOUSE",
+                message:
+                    `La ubicación ${currentLocation.code} pertenece al almacén ` +
+                    `"${currentLocation.warehouse_name}". ` +
+                    `Debe escanear una ubicación del almacén de origen ` +
+                    `"${originWarehouse.name}".`
+            });
+        }
+
+        if (
+            currentLocation.is_active !== true ||
+            currentLocation.warehouse_status !== "ACTIVE" ||
+            currentLocation.location_type !== "STORAGE"
+        ) {
+            return res.json({
+                success: false,
+                code: "LOCATION_NOT_AVAILABLE",
+                message:
+                    `La ubicación ${currentLocation.code} no está disponible ` +
+                    "para este traslado."
+            });
+        }
 
         /* ======================================
-           4️⃣ VALIDAR INVENTARIO EN ESA UBICACIÓN
+           5️⃣ VALIDAR INVENTARIO
         ====================================== */
-        const inventoryResult = await db.query(`
-      SELECT 
-        il.product_sku,
-        il.location_id,
-        il.qty_available
-      FROM inventory_by_location il
-      WHERE il.product_sku = $1
-        AND il.location_id = $2
-        AND il.qty_available > 0
-      LIMIT 1
-    `, [product.sku, current_location_id]);
+        const product = productResult.rows[0];
+
+        const inventoryResult = await db.query(
+            `
+            SELECT
+                il.product_sku,
+                il.location_id,
+                il.qty_available
+            FROM inventory_by_location il
+            WHERE il.product_sku = $1
+              AND il.location_id = $2
+              AND il.qty_available > 0
+            LIMIT 1
+            `,
+            [product.sku, currentLocationId]
+        );
 
         if (inventoryResult.rowCount === 0) {
             return res.json({
                 success: false,
                 code: "NO_STOCK_IN_LOCATION",
-                message: "El producto no existe en esa ubicación o no tiene cantidad disponible"
+                message:
+                    "El producto no existe en esa ubicación o no tiene cantidad disponible."
             });
         }
 
         /* ======================================
-           5️⃣ TODO OK
+           6️⃣ PRODUCTO VÁLIDO
         ====================================== */
         return res.json({
             success: true,
@@ -253,15 +435,15 @@ export async function scanPutawayCode(req, res) {
             product: {
                 ...product,
                 qty_available: inventoryResult.rows[0].qty_available,
-                from_location_id: current_location_id
+                from_location_id: currentLocationId
             }
         });
-
     } catch (error) {
         console.error("❌ scanPutawayCode:", error);
+
         return res.status(500).json({
             success: false,
-            message: "Error procesando el código"
+            message: "Error procesando el código."
         });
     }
 }
@@ -1593,20 +1775,28 @@ export async function scanTransferDropCode(req, res) {
 
 
 
-
-
-// CREATE A TRANSFER LINE 
+// CREATE A TRANSFER LINE
 export async function createTransferLine(req, res) {
     const { productId, fromLocationId, qty } = req.body;
     const userId = req.user.id;
+    const numericQty = Number(qty);
+
+    if (!Number.isInteger(numericQty) || numericQty <= 0) {
+        return res.status(400).json({
+            success: false,
+            code: "INVALID_QTY",
+            message: "La cantidad debe ser un entero mayor que cero."
+        });
+    }
 
     const client = await db.connect();
 
     try {
         await client.query("BEGIN");
-        console.log(" ERROR 1");
-        // 1️⃣ Validar producto activo
+
+        // 1. Validar producto activo
         const product = await getActiveProductById(client, productId);
+
         if (!product) {
             throw new AppError(
                 "PRODUCT_NOT_FOUND_OR_INACTIVE",
@@ -1614,16 +1804,18 @@ export async function createTransferLine(req, res) {
             );
         }
 
-
-        // 2️⃣ Validar sesión activa
-        const sessionResult = await client.query(`
+        // 2. Validar sesión activa
+        const sessionResult = await client.query(
+            `
             SELECT id
             FROM transfer_sessions
             WHERE user_id = $1
-                AND status IN ('open','in_progress')
+              AND status IN ('open', 'in_progress')
             LIMIT 1
             FOR UPDATE
-            `, [userId]);
+            `,
+            [userId]
+        );
 
         if (sessionResult.rowCount === 0) {
             throw new AppError(
@@ -1632,17 +1824,23 @@ export async function createTransferLine(req, res) {
             );
         }
 
-
         const sessionId = sessionResult.rows[0].id;
-        console.log("2");
 
-        // 3️⃣ Validar ubicación origen STORAGE y obtener warehouse
-        const locResult = await client.query(`
-            SELECT id, location_type, warehouse_id
+        // 3. Validar ubicación de origen
+        const locResult = await client.query(
+            `
+            SELECT
+                id,
+                code,
+                location_type,
+                warehouse_id
             FROM locations
-            WHERE id = $1 AND is_active = true
+            WHERE id = $1
+              AND is_active = true
             FOR UPDATE
-            `, [fromLocationId]);
+            `,
+            [fromLocationId]
+        );
 
         if (
             locResult.rowCount === 0 ||
@@ -1656,40 +1854,58 @@ export async function createTransferLine(req, res) {
             );
         }
 
+        const sourceLocation = locResult.rows[0];
+        const warehouseId = Number(sourceLocation.warehouse_id);
+        const locationCode = sourceLocation.code;
 
-        const { warehouse_id } = locResult.rows[0];
+        console.log("📍 UBICACIÓN ORIGEN:", {
+            id: sourceLocation.id,
+            code: locationCode,
+            warehouseId
+        });
 
-        console.log("3 - warehouse desde location:", warehouse_id);
+        // 4. Consultar y bloquear inventario disponible
+        const stockResult = await client.query(
+            `
+            SELECT
+                qty_on_hand,
+                qty_reserved,
+                qty_available
+            FROM inventory_by_location
+            WHERE product_sku = $1
+              AND location_id = $2
+            FOR UPDATE
+            `,
+            [product.sku, fromLocationId]
+        );
 
+        const availableQty =
+            stockResult.rowCount > 0
+                ? Number(stockResult.rows[0].qty_available)
+                : 0;
 
-        // 4️⃣ Validar inventario disponible
-        const stockResult = await client.query(`
-      SELECT qty_on_hand, qty_reserved, qty_available
-      FROM inventory_by_location
-      WHERE product_sku = $1 AND location_id = $2
-      FOR UPDATE
-    `, [product.sku, fromLocationId]);
+        console.log("📦 INVENTARIO ORIGEN:", {
+            productSku: product.sku,
+            locationCode,
+            availableQty,
+            requestedQty: numericQty
+        });
 
-        if (
-            stockResult.rowCount === 0 ||
-            Number(stockResult.rows[0].qty_available) < Number(qty)
-        ) {
+        if (availableQty < numericQty) {
             throw new AppError(
                 "QTY_EXCEEDS_AVAILABLE",
-                "La cantidad ingresada excede el inventario disponible en esta ubicación."
+                `La cantidad ingresada excede el inventario disponible. ` +
+                `La ubicación ${locationCode} solo tiene ${availableQty} ` +
+                `unidades disponibles; solicitaste ${numericQty}.`
             );
         }
 
-        console.log("4", userId);
-        console.log("5", warehouse_id);
-
-
-        // 5️⃣ Ubicación destino del usuario
-       const userLocation = await getUserActiveLocation(
-    client,
-    userId,
-    warehouse_id
-);
+        // 5. Obtener ubicación activa del usuario
+        const userLocation = await getUserActiveLocation(
+            client,
+            userId,
+            warehouseId
+        );
 
         if (!userLocation) {
             throw new AppError(
@@ -1698,108 +1914,156 @@ export async function createTransferLine(req, res) {
             );
         }
 
-
-        if (userLocation.warehouse_id !== warehouse_id) {
+        if (Number(userLocation.warehouse_id) !== warehouseId) {
             throw new AppError(
                 "WAREHOUSE_MISMATCH",
                 "La ubicación de origen y destino no pertenecen al mismo almacén."
             );
         }
 
-
-
-        // 6️⃣ Buscar línea existente
-        const existingLineResult = await client.query(`
-      SELECT id, picked_qty, remaining_qty
-      FROM transfer_lines
-      WHERE transfer_session_id = $1
-        AND product_id = $2
-        AND from_location_id = $3
-        AND to_location_id = $4
-        AND status IN ('open','partial')
-      FOR UPDATE
-    `, [sessionId, productId, fromLocationId, userLocation.id]);
+        // 6. Buscar una línea abierta del mismo producto y ubicaciones
+        const existingLineResult = await client.query(
+            `
+            SELECT id, picked_qty, remaining_qty
+            FROM transfer_lines
+            WHERE transfer_session_id = $1
+              AND product_id = $2
+              AND from_location_id = $3
+              AND to_location_id = $4
+              AND status IN ('open', 'partial')
+            FOR UPDATE
+            `,
+            [
+                sessionId,
+                productId,
+                fromLocationId,
+                userLocation.id
+            ]
+        );
 
         if (existingLineResult.rowCount > 0) {
-            const line = existingLineResult.rows[0];
-            const newQty = Number(line.picked_qty) + Number(qty);
+            const existingLine = existingLineResult.rows[0];
 
-            const updateResult = await client.query(`
-        UPDATE transfer_lines
-        SET picked_qty = $1,
-            remaining_qty = $1,
-            status = 'open'
-        WHERE id = $2
-        RETURNING *
-      `, [newQty, line.id]);
+            const newPickedQty =
+                Number(existingLine.picked_qty) + numericQty;
 
+            const newRemainingQty =
+                Number(existingLine.remaining_qty) + numericQty;
 
-            console.log("5", warehouse_id);
+            const updateResult = await client.query(
+                `
+                UPDATE transfer_lines
+                SET picked_qty = $1,
+                    remaining_qty = $2,
+                    status = 'open'
+                WHERE id = $3
+                RETURNING *
+                `,
+                [
+                    newPickedQty,
+                    newRemainingQty,
+                    existingLine.id
+                ]
+            );
 
+            const updatedLine = updateResult.rows[0];
 
+            // Mover únicamente la cantidad de esta petición
             await moveInventoryBetweenLocations(client, {
-                warehouseId: warehouse_id,
+                warehouseId,
                 productSku: product.sku,
                 fromLocationId,
                 toLocationId: userLocation.id,
-                qty
+                qty: numericQty
             });
-            console.log("6");
 
+            // Referencia al ID de la línea actualizada
             await createInventoryMovement(client, {
                 productSku: product.sku,
                 fromLocationId,
                 toLocationId: userLocation.id,
-                qty: Number(qty),
+                qty: numericQty,
                 movementType: "MOVE",
-                referenceType: "TRANSFER",
-                referenceId: String(sessionId),
+                referenceType: "transfer_lines",
+                referenceId: String(updatedLine.id),
                 createdBy: userId,
-                note: `Transfer pick (update) hacia ubicación del usuario`
+                note: "Transfer pick (update) hacia ubicación del usuario"
             });
 
-
+            console.log("✅ TRANSFER LINE ACTUALIZADA:", {
+                lineId: updatedLine.id,
+                qtyMoved: numericQty
+            });
 
             await client.query("COMMIT");
 
-            return res.json({ success: true, line: updateResult.rows[0], mode: "updated" });
+            return res.json({
+                success: true,
+                line: updatedLine,
+                mode: "updated"
+            });
         }
 
-        // 7️⃣ Crear línea nueva
-        const insertResult = await client.query(`
-      INSERT INTO transfer_lines
-      (transfer_session_id, product_id, from_location_id, to_location_id,
-       picked_qty, remaining_qty, status)
-      VALUES ($1,$2,$3,$4,$5,$5,'open')
-      RETURNING *
-    `, [sessionId, productId, fromLocationId, userLocation.id, qty]);
+        // 7. Crear línea nueva
+        const insertResult = await client.query(
+            `
+            INSERT INTO transfer_lines (
+                transfer_session_id,
+                product_id,
+                from_location_id,
+                to_location_id,
+                picked_qty,
+                remaining_qty,
+                status
+            )
+            VALUES ($1, $2, $3, $4, $5, $5, 'open')
+            RETURNING *
+            `,
+            [
+                sessionId,
+                productId,
+                fromLocationId,
+                userLocation.id,
+                numericQty
+            ]
+        );
 
-        // 8️⃣ Mover inventario real
+        const createdLine = insertResult.rows[0];
+
+        // 8. Mover inventario real
         await moveInventoryBetweenLocations(client, {
-            warehouseId: warehouse_id,
+            warehouseId,
             productSku: product.sku,
             fromLocationId,
             toLocationId: userLocation.id,
-            qty
+            qty: numericQty
         });
 
+        // 9. Referencia al ID de la línea recién creada
         await createInventoryMovement(client, {
             productSku: product.sku,
             fromLocationId,
             toLocationId: userLocation.id,
-            qty: Number(qty),
+            qty: numericQty,
             movementType: "MOVE",
-            referenceType: "TRANSFER",
-            referenceId: String(sessionId),
+            referenceType: "transfer_lines",
+            referenceId: String(createdLine.id),
             createdBy: userId,
-            note: `Transfer pick hacia ubicación del usuario`
+            note: "Transfer pick hacia ubicación del usuario"
         });
 
+        console.log("✅ TRANSFER LINE CREADA:", {
+            lineId: createdLine.id,
+            qtyMoved: numericQty
+        });
 
         await client.query("COMMIT");
 
-        res.json({ success: true, line: insertResult.rows[0], mode: "created" });
-
+        return res.json({
+            success: true,
+            line: createdLine,
+            mode: "created"
+        });
     } catch (err) {
         await client.query("ROLLBACK");
 
@@ -1816,34 +2080,29 @@ export async function createTransferLine(req, res) {
         return res.status(500).json({
             success: false,
             code: "TRANSFER_ERROR",
-            message: "Ocurrió un error inesperado al procesar la transferencia."
+            message:
+                "Ocurrió un error inesperado al procesar la transferencia."
         });
-    }
-    finally {
+    } finally {
         client.release();
     }
 }
 
 
- // ============================================================
- // POST /transfer/drop
- // DROP TRANSFER - ACTUALIZADO
- // ============================================================
+
+// ============================================================
+// POST /transfer/drop
+// ============================================================
 
 export async function dropTransfer(req, res) {
-
     const client = await db.connect();
 
     console.log("========================================");
     console.log("🚚 INICIO DROP TRANSFER");
     console.log("========================================");
 
-    console.log("🕒 FECHA:", new Date().toISOString());
-
     try {
-
         await client.query("BEGIN");
-
         console.log("🟢 TRANSACCIÓN INICIADA");
 
         const userId = req.user.id;
@@ -1855,25 +2114,15 @@ export async function dropTransfer(req, res) {
             qty
         } = req.body;
 
-        console.log("========================================");
-        console.log("📥 REQUEST DATA");
-        console.log("========================================");
+        console.log("📥 REQUEST DATA:", {
+            userId,
+            transfer_session_id,
+            product_sku,
+            to_location_code,
+            qty
+        });
 
-        console.log("👤 USER ID:", userId);
-        console.log("📄 SESSION ID:", transfer_session_id);
-        console.log("📦 PRODUCT SKU:", product_sku);
-        console.log("📍 DESTINATION CODE:", to_location_code);
-        console.log("📦 QUANTITY:", qty);
-
-
-        /* ======================================
-           1️⃣ VALIDAR QTY
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 01] VALIDAR CANTIDAD");
-        console.log("========================================");
-
+        // 1. Validar cantidad
         const parsedQty = Number(qty);
 
         if (
@@ -1883,9 +2132,6 @@ export async function dropTransfer(req, res) {
             !Number.isFinite(parsedQty) ||
             parsedQty <= 0
         ) {
-
-            console.log("❌ INVALID_QTY:", qty);
-
             throw new AppError(
                 "INVALID_QTY",
                 "qty debe ser un número mayor que 0",
@@ -1893,47 +2139,18 @@ export async function dropTransfer(req, res) {
             );
         }
 
-        console.log("✅ CANTIDAD VÁLIDA:", parsedQty);
-
-
-        /* ======================================
-           2️⃣ VALIDAR SESIÓN
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 02] VALIDAR SESIÓN");
-        console.log("========================================");
-
-        const sessionResult = await client.query(`
-
-            SELECT
-                id,
-                status,
-                user_id,
-                warehouse_id
-
+        // 2. Validar sesión
+        const sessionResult = await client.query(
+            `
+            SELECT id, status, user_id, warehouse_id
             FROM transfer_sessions
-
             WHERE id = $1
-
             FOR UPDATE
-
-        `, [
-            transfer_session_id
-        ]);
-
-        console.log(
-            "📄 SESSION ROWCOUNT:",
-            sessionResult.rowCount
-        );
-
-        console.log(
-            "📄 SESSION ROWS:",
-            sessionResult.rows
+            `,
+            [transfer_session_id]
         );
 
         if (sessionResult.rowCount === 0) {
-
             throw new AppError(
                 "SESSION_NOT_FOUND",
                 "La sesión no existe",
@@ -1943,12 +2160,7 @@ export async function dropTransfer(req, res) {
 
         const session = sessionResult.rows[0];
 
-        console.log("📄 SESSION:", session);
-
-        if (
-            Number(session.user_id) !== Number(userId)
-        ) {
-
+        if (Number(session.user_id) !== Number(userId)) {
             throw new AppError(
                 "SESSION_NOT_OWNED",
                 "La sesión no pertenece al usuario",
@@ -1956,107 +2168,47 @@ export async function dropTransfer(req, res) {
             );
         }
 
-        if (
-            !["open", "in_progress"].includes(
-                session.status
-            )
-        ) {
-
+        if (!["open", "in_progress"].includes(session.status)) {
             throw new AppError(
                 "SESSION_NOT_ACTIVE",
                 "La sesión no está activa"
             );
         }
 
-        console.log("✅ SESSION ESTA ACTIVA");
+        console.log("✅ SESIÓN ACTIVA:", session.id);
 
-
-        /* ======================================
-           3️⃣ OBTENER USER-HAND REAL
-           DESDE TRANSFER_LINES
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 03] BUSCAR USER-HAND REAL");
-        console.log("========================================");
-
-        console.log("🎯 SEARCH FILTERS:", {
-            transfer_session_id,
-            product_sku,
-            userId,
-            statuses: ["open", "partial"],
-            location_type: "PICKING"
-        });
-
-        // IMPORTANTE:
-        // No buscamos el USER-HAND utilizando
-        // el warehouse de destino.
-        //
-        // Buscamos la ubicación donde realmente
-        // está el producto recogido por el usuario.
-
-        const userLocationResult = await client.query(`
-
+        // 3. Obtener el USER-HAND real desde transfer_lines
+        const userLocationResult = await client.query(
+            `
             SELECT DISTINCT
                 l.id,
                 l.code,
                 l.warehouse_id,
                 l.location_type
-
             FROM transfer_lines tl
-
             INNER JOIN products p
                 ON p.id = tl.product_id
-
             INNER JOIN locations l
                 ON l.id = tl.to_location_id
-
             INNER JOIN user_locations ul
                 ON ul.location_id = l.id
-
             WHERE tl.transfer_session_id = $1
-
               AND p.sku = $2
-
               AND ul.user_id = $3
-
-              AND tl.status IN (
-                  'open',
-                  'partial'
-              )
-
+              AND tl.status IN ('open', 'partial')
               AND tl.remaining_qty > 0
-
               AND l.location_type = 'PICKING'
-
               AND l.is_active = true
-
             ORDER BY l.id
-
-        `, [
-            transfer_session_id,
-            product_sku,
-            userId
-        ]);
-
-        console.log(
-            "📍 USER-HAND ROWCOUNT:",
-            userLocationResult.rowCount
+            `,
+            [
+                transfer_session_id,
+                product_sku,
+                userId
+            ]
         );
-
-        console.log(
-            "📍 USER-HAND ROWS:",
-            userLocationResult.rows
-        );
-
-        console.table(userLocationResult.rows);
 
         if (userLocationResult.rowCount === 0) {
-
-            console.log(
-                "❌ USER_LOCATION_NOT_FOUND"
-            );
-
             throw new AppError(
                 "USER_LOCATION_NOT_FOUND",
                 "No se encontró una ubicación PICKING con cantidades pendientes para este producto y usuario.",
@@ -2065,12 +2217,10 @@ export async function dropTransfer(req, res) {
         }
 
         if (userLocationResult.rowCount > 1) {
-
             console.log(
-                "⚠️ MULTIPLE_USER_LOCATIONS"
+                "⚠️ VARIAS UBICACIONES USER-HAND:",
+                userLocationResult.rows
             );
-
-            console.table(userLocationResult.rows);
 
             throw new AppError(
                 "MULTIPLE_USER_LOCATIONS",
@@ -2080,22 +2230,10 @@ export async function dropTransfer(req, res) {
         }
 
         const userLocation = userLocationResult.rows[0];
-
-        const userLocationId = Number(
-            userLocation.id
-        );
-
+        const userLocationId = Number(userLocation.id);
         const sourceWarehouseId = Number(
             userLocation.warehouse_id
         );
-
-        console.log("========================================");
-        console.log("✅ USER-HAND REAL IDENTIFICADO");
-        console.log("========================================");
-
-        console.log("📍 USER LOCATION:", userLocation);
-        console.log("📍 USER LOCATION ID:", userLocationId);
-        console.log("🏬 SOURCE WAREHOUSE:", sourceWarehouseId);
 
         if (
             !Number.isInteger(userLocationId) ||
@@ -2103,7 +2241,6 @@ export async function dropTransfer(req, res) {
             !Number.isInteger(sourceWarehouseId) ||
             sourceWarehouseId <= 0
         ) {
-
             throw new AppError(
                 "INVALID_SOURCE_LOCATION",
                 "La ubicación o el almacén de origen no es válido.",
@@ -2111,20 +2248,13 @@ export async function dropTransfer(req, res) {
             );
         }
 
+        console.log("✅ USER-HAND IDENTIFICADO:", {
+            userLocationId,
+            code: userLocation.code,
+            sourceWarehouseId
+        });
 
-        /* ======================================
-           4️⃣ VALIDAR UBICACIÓN DESTINO STORAGE
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 04] VALIDAR DESTINO");
-        console.log("========================================");
-
-        console.log(
-            "📍 DESTINATION CODE:",
-            to_location_code
-        );
-
+        // 4. Validar ubicación STORAGE de destino
         const locationResult =
             await getActiveLocationByCodeAndType(
                 client,
@@ -2132,18 +2262,7 @@ export async function dropTransfer(req, res) {
                 "STORAGE"
             );
 
-        console.log(
-            "📍 DESTINATION ROWCOUNT:",
-            locationResult.rowCount
-        );
-
-        console.log(
-            "📍 DESTINATION ROWS:",
-            locationResult.rows
-        );
-
         if (locationResult.rowCount === 0) {
-
             throw new AppError(
                 "INVALID_STORAGE_LOCATION",
                 "Ubicación destino inválida"
@@ -2151,47 +2270,24 @@ export async function dropTransfer(req, res) {
         }
 
         const toLocation = locationResult.rows[0];
-
-        console.log(
-            "✅ SE OBTUVO UBICACIÓN DESTINO:",
-            toLocation
-        );
-
+        const toLocationId = Number(toLocation.id);
         const destinationWarehouseId = Number(
             toLocation.warehouse_id
         );
 
-        console.log("========================================");
-        console.log("🏬 COMPARACIÓN DE ALMACENES");
-        console.log("========================================");
-
-        console.log({
-            sourceWarehouseId,
-            destinationWarehouseId,
-            fromLocationId: userLocationId,
-            toLocationId: Number(toLocation.id),
-            isCrossWarehouse:
-                sourceWarehouseId !== destinationWarehouseId
+        console.log("✅ UBICACIÓN DESTINO:", {
+            toLocationId,
+            code: toLocation.code,
+            destinationWarehouseId
         });
 
-
-        /* ======================================
-           5️⃣ RESOLVER PRODUCTO POR SKU
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 05] BUSCAR PRODUCTO");
-        console.log("========================================");
-
-        console.log("📦 PRODUCT SKU:", product_sku);
-
+        // 5. Resolver producto por SKU
         const product = await getActiveProductBySku(
             client,
             product_sku
         );
 
         if (!product) {
-
             throw new AppError(
                 "PRODUCT_NOT_FOUND",
                 "Producto no existe o no está activo",
@@ -2201,31 +2297,9 @@ export async function dropTransfer(req, res) {
 
         const productId = Number(product.id);
 
-        console.log(
-            "✅ SE OBTUVO EL PRODUCTO:",
-            product
-        );
-
-        console.log("📦 PRODUCT ID:", productId);
-
-
-        /* ======================================
-           6️⃣ TRAER LÍNEAS DISPONIBLES EN MANO
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 06] BUSCAR TRANSFER_LINES");
-        console.log("========================================");
-
-        console.log("🎯 FILTERS:", {
-            transfer_session_id,
-            productId,
-            userLocationId,
-            status: ["open", "partial"]
-        });
-
-        const linesResult = await client.query(`
-
+        // 6. Bloquear las líneas disponibles en mano
+        const linesResult = await client.query(
+            `
             SELECT
                 tl.id,
                 tl.transfer_session_id,
@@ -2235,44 +2309,22 @@ export async function dropTransfer(req, res) {
                 tl.picked_qty,
                 tl.remaining_qty,
                 tl.status
-
             FROM transfer_lines tl
-
             WHERE tl.transfer_session_id = $1
-
               AND tl.product_id = $2
-
               AND tl.to_location_id = $3
-
-              AND tl.status IN (
-                  'open',
-                  'partial'
-              )
-
+              AND tl.status IN ('open', 'partial')
             ORDER BY tl.id
-
             FOR UPDATE
-
-        `, [
-            transfer_session_id,
-            productId,
-            userLocationId
-        ]);
-
-        console.log(
-            "📦 LINES ROWCOUNT:",
-            linesResult.rowCount
+            `,
+            [
+                transfer_session_id,
+                productId,
+                userLocationId
+            ]
         );
-
-        console.log(
-            "📦 LINES ROWS:",
-            linesResult.rows
-        );
-
-        console.table(linesResult.rows);
 
         if (linesResult.rowCount === 0) {
-
             throw new AppError(
                 "NO_LINES_IN_USER_LOCATION",
                 "No hay líneas disponibles de este producto en la ubicación del usuario"
@@ -2281,59 +2333,33 @@ export async function dropTransfer(req, res) {
 
         const availableLines = linesResult.rows;
 
-        console.log(
-            "✅ TRANSFER LINES ENCONTRADAS:",
-            availableLines.length
-        );
-
-
-        /* ======================================
-           7️⃣ VALIDAR TOTAL PENDIENTE
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 07] VALIDAR PENDIENTES");
-        console.log("========================================");
-
+        // 7. Validar cantidad pendiente
         const totalRemaining = availableLines.reduce(
-            (sum, l) =>
-                sum + Number(l.remaining_qty),
+            (sum, line) =>
+                sum + Number(line.remaining_qty),
             0
         );
 
-        console.log("📦 TOTAL PENDING:", totalRemaining);
-        console.log("📦 REQUEST QTY:", parsedQty);
+        console.log("📦 CANTIDADES:", {
+            totalRemaining,
+            requestedQty: parsedQty
+        });
 
         if (parsedQty > totalRemaining) {
-
-            console.log(
-                "❌ QTY_EXCEEDS_PENDING_IN_HAND"
-            );
-
             throw new AppError(
                 "QTY_EXCEEDS_PENDING_IN_HAND",
                 "Cantidad mayor que el total pendiente en la ubicación del usuario"
             );
         }
 
-        console.log(
-            "✅ CANTIDAD PENDIENTE VALIDADA"
-        );
-
-
-        /* ======================================
-           8️⃣ CONSUMIR CANTIDADES
-           Y CREAR TRANSFER_DROP_LINES
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🔍 [STEP 08] PROCESAR TRANSFER_LINES");
-        console.log("========================================");
-
+        // 8. Consumir transfer_lines y crear transfer_drop_lines
         let qtyToMove = parsedQty;
 
-        for (const line of availableLines) {
+        // Guardamos cada línea creada para registrar su propio
+        // inventory_movement después de mover el inventario.
+        const createdDropLines = [];
 
+        for (const line of availableLines) {
             if (qtyToMove <= 0) break;
 
             const currentRemaining = Number(
@@ -2355,51 +2381,23 @@ export async function dropTransfer(req, res) {
                     ? "completed"
                     : "partial";
 
-            console.log("========================================");
-            console.log("📦 PROCESSING LINE:", line.id);
-            console.log("========================================");
-
-            console.log({
-                currentRemaining,
-                qtyToMove,
-                take,
-                newRemaining,
-                newStatus
-            });
-
-            // ======================================
-            // ACTUALIZAR TRANSFER_LINES
-            // ======================================
-
-            await client.query(`
-
+            await client.query(
+                `
                 UPDATE transfer_lines
-
-                SET
-                    remaining_qty = $1,
+                SET remaining_qty = $1,
                     status = $2
-
                 WHERE id = $3
-
-            `, [
-                newRemaining,
-                newStatus,
-                line.id
-            ]);
-
-            console.log(
-                "✅ TRANSFER_LINE UPDATED:",
-                line.id
+                `,
+                [
+                    newRemaining,
+                    newStatus,
+                    line.id
+                ]
             );
 
-            // ======================================
-            // CREAR TRAZABILIDAD
-            // ======================================
-
-            await client.query(`
-
-                INSERT INTO transfer_drop_lines
-                (
+            const dropLineResult = await client.query(
+                `
+                INSERT INTO transfer_drop_lines (
                     transfer_session_id,
                     transfer_line_id,
                     product_id,
@@ -2409,254 +2407,155 @@ export async function dropTransfer(req, res) {
                     status,
                     created_by_user_id
                 )
-
-                VALUES
-                (
-                    $1,
-                    $2,
-                    $3,
-                    $4,
-                    $5,
-                    $6,
-                    'confirmed',
-                    $7
+                VALUES (
+                    $1, $2, $3, $4, $5, $6,
+                    'confirmed', $7
                 )
-
-            `, [
-                transfer_session_id,
-                line.id,
-                productId,
-                userLocationId,
-                toLocation.id,
-                take,
-                userId
-            ]);
-
-            console.log(
-                "✅ TRANSFER_DROP_LINE INSERTADA"
+                RETURNING id, qty_moved
+                `,
+                [
+                    transfer_session_id,
+                    line.id,
+                    productId,
+                    userLocationId,
+                    toLocationId,
+                    take,
+                    userId
+                ]
             );
+
+            const dropLine = dropLineResult.rows[0];
+            createdDropLines.push(dropLine);
+
+            console.log("✅ TRANSFER_DROP_LINE CREADA:", {
+                dropLineId: dropLine.id,
+                transferLineId: line.id,
+                qtyMoved: dropLine.qty_moved
+            });
 
             qtyToMove -= take;
-
-            console.log(
-                "📊 QTY TO MOVE REMAINING:",
-                qtyToMove
-            );
         }
 
         if (qtyToMove > 0) {
-
             throw new AppError(
                 "QTY_NOT_FULFILLED",
                 "No se pudo completar la cantidad solicitada"
             );
         }
 
-        console.log(
-            "✅ TODAS LAS LÍNEAS PROCESADAS"
-        );
-
-
-        /* ======================================
-           9️⃣ MOVER INVENTARIO REAL
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🚚 [STEP 09] MOVE INVENTORY");
-        console.log("========================================");
-
-        console.log("📦 MOVEMENT:", {
+        // 9. Mover el total del inventario una sola vez
+        console.log("🚚 MOVIENDO INVENTARIO:", {
             productSku: product.sku,
             sourceWarehouseId,
             destinationWarehouseId,
             fromLocationId: userLocationId,
-            toLocationId: Number(toLocation.id),
+            toLocationId,
             qty: parsedQty
         });
-
-        // IMPORTANTE:
-        // warehouseId debe ser el almacén del origen.
-        // El servicio obtiene el destino por toLocationId.
 
         await moveInventoryBetweenLocations(
             client,
             {
+                // El servicio obtiene el almacén de destino
+                // usando toLocationId.
                 warehouseId: sourceWarehouseId,
-
                 productSku: product.sku,
-
                 fromLocationId: userLocationId,
-
-                toLocationId: Number(toLocation.id),
-
+                toLocationId,
                 qty: parsedQty
             }
         );
 
-        console.log(
-            "✅ INVENTARIO MOVIDO CORRECTAMENTE"
-        );
+        console.log("✅ INVENTARIO MOVIDO");
 
-
-        /* ======================================
-           🔟 REGISTRAR MOVIMIENTO HISTÓRICO
-        ====================================== */
-
-        console.log("========================================");
-        console.log("🧾 [STEP 10] INVENTORY MOVEMENT");
-        console.log("========================================");
-
-        await createInventoryMovement(
-            client,
-            {
-                productSku: product.sku,
-
-                fromLocationId: userLocationId,
-
-                toLocationId: Number(toLocation.id),
-
-                qty: parsedQty,
-
-                movementType: "MOVE",
-
-                referenceType: "TRANSFER",
-
-                referenceId: String(
-                    transfer_session_id
-                ),
-
-                createdBy: userId,
-
-                note:
-                    `Transfer drop a ubicación ${toLocation.code}`
-            }
-        );
-
-        console.log(
-            "✅ INVENTORY MOVEMENT REGISTRADO"
-        );
-
-
-        /* ======================================
-           1️⃣1️⃣ CERRAR SESIÓN SI NO HAY PENDIENTES
-        ====================================== */
-
-        console.log("========================================");
-        console.log("📄 [STEP 11] VALIDAR CIERRE");
-        console.log("========================================");
-
-        const sessionUpdateResult = await client.query(`
-
-            UPDATE transfer_sessions
-
-            SET
-                status = 'completed',
-                completed_at = now(),
-                updated_at = now()
-
-            WHERE id = $1
-
-              AND NOT EXISTS (
-                  SELECT 1
-
-                  FROM transfer_lines
-
-                  WHERE transfer_session_id = $1
-
-                    AND status IN (
-                        'open',
-                        'partial'
-                    )
-              )
-
-        `, [
-            transfer_session_id
-        ]);
-
-        if (sessionUpdateResult.rowCount > 0) {
-
-            console.log(
-                "✅ TRANSFER SESSION COMPLETED"
+        // 10. Crear un movimiento por cada transfer_drop_line
+        for (const dropLine of createdDropLines) {
+            await createInventoryMovement(
+                client,
+                {
+                    productSku: product.sku,
+                    fromLocationId: userLocationId,
+                    toLocationId,
+                    qty: Number(dropLine.qty_moved),
+                    movementType: "MOVE",
+                    referenceType: "transfer_drop_lines",
+                    referenceId: String(dropLine.id),
+                    createdBy: userId,
+                    note:
+                        `Transfer drop a ubicación ${toLocation.code}`
+                }
             );
 
-        } else {
+            console.log("✅ INVENTORY MOVEMENT REGISTRADO:", {
+                referenceType: "transfer_drop_lines",
+                referenceId: String(dropLine.id),
+                qty: Number(dropLine.qty_moved)
+            });
+        }
 
+        // 11. Cerrar sesión si no quedan líneas pendientes
+        const sessionUpdateResult = await client.query(
+            `
+            UPDATE transfer_sessions
+            SET status = 'completed',
+                completed_at = now(),
+                updated_at = now()
+            WHERE id = $1
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM transfer_lines
+                  WHERE transfer_session_id = $1
+                    AND status IN ('open', 'partial')
+              )
+            `,
+            [transfer_session_id]
+        );
+
+        if (sessionUpdateResult.rowCount > 0) {
+            console.log("✅ TRANSFER SESSION COMPLETED");
+        } else {
             console.log(
                 "📦 TRANSFER SESSION TODAVÍA TIENE PENDIENTES"
             );
         }
 
-
-        /* ======================================
-           1️⃣2️⃣ COMMIT
-        ====================================== */
-
-        console.log("========================================");
-        console.log("💾 [STEP 12] COMMIT");
-        console.log("========================================");
-
+        // 12. Guardar todos los cambios juntos
         await client.query("COMMIT");
 
-        console.log(
-            "✅ COMMIT COMPLETADO"
-        );
-
-        console.log("========================================");
-        console.log("✅ TRANSFER DROP SUCCESS");
-        console.log("========================================");
-
-
-        /* ======================================
-           1️⃣3️⃣ RESPUESTA
-        ====================================== */
+        console.log("✅ TRANSFER DROP CONFIRMADO:", {
+            sessionId: transfer_session_id,
+            qtyMoved: parsedQty,
+            dropLineIds: createdDropLines.map(
+                line => line.id
+            )
+        });
 
         return res.status(200).json({
-
             success: true,
-
             message: "Transfer drop confirmado",
-
             data: {
-
                 session_id: transfer_session_id,
-
                 user_location_id: userLocationId,
-
                 to_location: toLocation,
-
                 product: {
                     id: productId,
                     sku: product.sku
                 },
-
                 qty: parsedQty
-
             }
-
+        });
+    } catch (error) {
+        console.error("❌ TRANSFER DROP ERROR:", {
+            code: error?.code,
+            message: error?.message,
+            detail: error?.detail,
+            stack: error?.stack
         });
 
-
-    } catch (error) {
-
-        console.log("========================================");
-        console.log("❌ TRANSFER DROP ERROR");
-        console.log("========================================");
-
-        console.log("🚨 ERROR CODE:", error?.code);
-        console.log("🚨 ERROR MESSAGE:", error?.message);
-        console.log("🚨 ERROR DETAIL:", error?.detail);
-        console.log("🚨 ERROR STACK:", error?.stack);
-
         try {
-
             await client.query("ROLLBACK");
-
-            console.log(
-                "↩️ ROLLBACK COMPLETADO"
-            );
-
+            console.log("↩️ ROLLBACK COMPLETADO");
         } catch (rollbackError) {
-
             console.error(
                 "❌ ROLLBACK ERROR:",
                 rollbackError
@@ -2664,7 +2563,6 @@ export async function dropTransfer(req, res) {
         }
 
         if (error instanceof AppError) {
-
             return res.status(error.status).json({
                 success: false,
                 code: error.code,
@@ -2672,25 +2570,13 @@ export async function dropTransfer(req, res) {
             });
         }
 
-        console.error(
-            "❌ TRANSFER DROP ERROR:",
-            error
-        );
-
         return res.status(500).json({
             success: false,
             code: "SERVER_ERROR",
             message: "Error interno"
         });
-
     } finally {
-
         client.release();
-
-        console.log(
-            "🔓 DATABASE CLIENT RELEASED"
-        );
-
+        console.log("🔓 DATABASE CLIENT RELEASED");
     }
-
 }

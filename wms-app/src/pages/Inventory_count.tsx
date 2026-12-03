@@ -592,7 +592,7 @@ export default function Inventory_count() {
             openModal({
                 title:
                     result.title ||
-                    "✅ CONTEO GUARDADO",
+                    "CONTEO GUARDADO",
 
                 message:
                     result.message ||

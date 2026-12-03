@@ -145,7 +145,7 @@ console.log(resultado);
 }
 app.use(express.json());
 
-startAdmCloudCron();
+//startAdmCloudCron();
 
 
 

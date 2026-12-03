@@ -486,6 +486,397 @@ AREA DE ALMACEN COMPRIMIDO*/
 }
 
 .transfer-product-hint {
-  font-size: 15px;
+  font-size: 20px;
 }
+}
+
+
+@media (max-width: 600px) {
+  .transfer-page .transfer-card .transferSelectedBar,
+  .transfer-page .transfer-card .transferSelectedInfo,
+  .transfer-page .transfer-card .transferCodes {
+    display: flex;
+    align-items: center;
+  }
+
+  .transfer-page .transfer-card .transferCodes {
+    gap: 5px;
+  }
+
+  .transfer-page .transfer-card .transferCodes .code {
+    font-size: 14px;
+    font-weight: 700;
+    line-height: 1.2;
+    margin-bottom: 0px;
+  }
+
+  .transfer-page .transfer-card .transferCodes .arrowIcon {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 12px;
+  }
+}
+
+/* =====================================================
+   TRASLADO DE ALMACÉN — NUEVO DISEÑO
+===================================================== */
+
+.transfer-page .wt-route,
+.transfer-page .wt-transfer-ui {
+  font-family:
+    "Geist",
+    "Inter",
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+}
+
+/* Ruta entre almacenes */
+.transfer-page .wt-route {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 14px;
+  box-sizing: border-box;
+  background: #fff;
+  border: 1px solid #e7ebf1;
+  border-radius: 16px;
+  box-shadow: 0 5px 18px rgba(25, 44, 73, 0.06);
+}
+
+.transfer-page .wt-route-point {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.transfer-page .wt-route-label {
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  line-height: 1;
+}
+
+.transfer-page .wt-route-code {
+  display: block;
+  max-width: 100%;
+  padding: 7px 10px;
+  overflow: hidden;
+  color: #18212f;
+  background: #edf2f8;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 800;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.transfer-page .wt-route-arrow {
+  flex: 0 0 auto;
+  align-self: flex-end;
+  margin-bottom: 6px;
+  color: #36c77a;
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.transfer-page .wt-route-change {
+  flex: 0 0 auto;
+  min-height: 38px;
+  margin-left: auto;
+  padding: 0 12px;
+  color: #08683d;
+  background: #baf4d4;
+  border: 0;
+  border-radius: 9px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.transfer-page .wt-route-change:active {
+  transform: scale(0.97);
+}
+
+/* Contenedor principal */
+.transfer-page .wt-transfer-ui {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* Tarjeta de escaneo */
+.transfer-page .wt-scan-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  min-height: 164px;
+  padding: 22px 18px;
+  box-sizing: border-box;
+  color: #1d2430;
+  background: #ffda4d;
+  border: 1px solid #f5cd36;
+  border-radius: 16px;
+  text-align: center;
+}
+
+.transfer-page .wt-scan-icon {
+  width: 37px;
+  height: 37px;
+  flex: 0 0 auto;
+}
+
+.transfer-page .wt-scan-message {
+  max-width: 310px;
+  font-size: 21px;
+  font-weight: 850;
+  letter-spacing: -0.035em;
+  line-height: 1.22;
+  text-wrap: balance;
+}
+
+.transfer-page .wt-scan-card--ready {
+  min-height: 138px;
+  background: #e8f7ee;
+  border-color: #b7e7c8;
+  color: #145c36;
+}
+
+.transfer-page .wt-scan-eyebrow {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.transfer-page .wt-scan-value {
+  font-size: 21px;
+  font-weight: 850;
+  letter-spacing: -0.025em;
+  overflow-wrap: anywhere;
+}
+
+/* Encabezado de productos */
+.transfer-page .wt-products-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.transfer-page .wt-products-heading h2 {
+  margin: 0;
+  color: #1b2432;
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.2;
+}
+
+.transfer-page .wt-products-count {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  color: #516174;
+  background: #e9eef5;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+
+/* Lista de productos */
+.transfer-page .wt-products-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  min-width: 0;
+}
+
+.transfer-page .wt-product-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px;
+  background: #fff;
+  border: 1px solid #dfe6ef;
+  border-radius: 14px;
+  box-shadow: 0 3px 12px rgba(25, 44, 73, 0.04);
+}
+
+.transfer-page .wt-product-details {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.transfer-page .wt-product-name {
+  color: #202938;
+  font-size: 14px;
+  font-weight: 750;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.transfer-page .wt-product-sku {
+  color: #71829a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.transfer-page .wt-product-qty {
+  display: grid;
+  flex: 0 0 auto;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0 6px;
+  place-items: center;
+  box-sizing: border-box;
+  color: #fff;
+  background: #3178e8;
+  border-radius: 9px;
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.transfer-page .wt-product-delete {
+  display: grid;
+  flex: 0 0 36px;
+  width: 36px;
+  height: 36px;
+  padding: 7px;
+  place-items: center;
+  color: #e53935;
+  background: #fff;
+  border: 1px solid #f3c9c7;
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.transfer-page .wt-product-delete svg {
+  width: 20px;
+  height: 20px;
+}
+
+.transfer-page .wt-products-empty {
+  padding: 20px 14px;
+  color: #68788c;
+  background: #fff;
+  border: 1px dashed #d4deea;
+  border-radius: 14px;
+  font-size: 13px;
+  text-align: center;
+}
+
+/* Acciones */
+.transfer-page .wt-transfer-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+}
+
+.transfer-page .wt-action {
+  min-height: 48px;
+  padding: 10px;
+  border: 0;
+  border-radius: 12px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.transfer-page .wt-action--exit {
+  color: #273142;
+  background: #e1e5eb;
+}
+
+.transfer-page .wt-action--confirm {
+  color: #fff;
+  background: #3178e8;
+}
+
+.transfer-page .wt-action:active {
+  transform: scale(0.98);
+}
+
+/* Ajustes para teléfonos */
+@media (max-width: 600px) {
+  .transfer-page .transfer-card {
+    width: 100%;
+    max-width: 100%;
+    padding: 14px;
+    box-sizing: border-box;
+  }
+
+  .transfer-page .wt-route {
+    gap: 7px;
+    padding: 11px 10px;
+    margin-bottom: 14px;
+  }
+
+  .transfer-page .wt-route-code {
+    padding: 7px 8px;
+    font-size: 14px;
+  }
+
+  .transfer-page .wt-route-arrow {
+    font-size: 18px;
+  }
+
+  .transfer-page .wt-route-change {
+    min-height: 36px;
+    padding: 0 9px;
+    font-size: 12px;
+  }
+
+  .transfer-page .wt-scan-card {
+    min-height: 152px;
+  }
+
+  .transfer-page .wt-scan-message {
+    font-size: clamp(19px, 5.3vw, 22px);
+  }
+}
+
+@media (max-width: 360px) {
+  .transfer-page .wt-route {
+    gap: 5px;
+  }
+
+  .transfer-page .wt-route-code {
+    font-size: 12px;
+  }
+
+  .transfer-page .wt-route-change {
+    padding: 0 7px;
+    font-size: 11px;
+  }
+
+  .transfer-page .wt-products-heading h2 {
+    font-size: 17px;
+  }
+
+  .transfer-page .wt-product-card {
+    gap: 7px;
+    padding: 11px;
+  }
 }

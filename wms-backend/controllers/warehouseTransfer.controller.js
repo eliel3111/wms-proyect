@@ -10,6 +10,7 @@ import { generatePdf } from "../templates/generate-nota-recepcion.js";
 import { randomUUID } from "crypto";
 import { uploadPdfToS3 } from "../services/s3UploadPdf.js";
 import { sendReceiptEmail } from "../services/sendReceiptEmail.js";
+import { validateTransferStock } from "../integrations/admcloud/validateTransferStock.js";
 
 // CloseWarehouseTransferReceptionFinal.js (controller)
 export async function closeWarehouseTransferReceptionFinal(req, res) {
@@ -903,9 +904,10 @@ export async function settingLocationDestination(req, res) {
 }
 
 
-// saving internal picking
+// Guardar producto en un traslado interno
 export async function addProductToInternalPicking(req, res) {
-    const client = await db.connect();
+    let client;
+    let transactionOpen = false;
 
     try {
         const {
@@ -914,343 +916,564 @@ export async function addProductToInternalPicking(req, res) {
             qty,
             location_id,
             warehouse_id,
+            warehouse_name,
             warehouse_dest_id,
+            warehouse_dest_name
         } = req.body;
-        const user_id = req.user.id;
-        console.log(picking_id);
-        console.log(product_id);
-        console.log(warehouse_id);
-        console.log(warehouse_dest_id);
-        console.log(user_id);
-        console.log(qty);
-        // =====================================================
-        // 🟦 1) VALIDAR PARAMETROS
-        // =====================================================
-        if (!picking_id || !product_id || !warehouse_id || !warehouse_dest_id || !user_id || qty === undefined) {
-            return res.status(400).json({ success: false, message: "Missing required data." });
-        }
 
-        // qty > 0
-        if (Number(qty) <= 0) {
-            return res.status(400).json({ success: false, message: "qty must be greater than 0." });
-        }
+        const user_id = req.user?.id;
+        const qtyToAdd = Number(qty);
 
-        // origen != destino
-        if (Number(warehouse_id) === Number(warehouse_dest_id)) {
-            return res.status(400).json({
+        console.log("PICKING ID:", picking_id);
+        console.log("PRODUCT ID:", product_id);
+        console.log("SOURCE WAREHOUSE ID:", warehouse_id);
+        console.log("DESTINATION WAREHOUSE ID:", warehouse_dest_id);
+        console.log("SOURCE WAREHOUSE NAME:", warehouse_name);
+        console.log("DESTINATION WAREHOUSE NAME:", warehouse_dest_name);
+        console.log("USER ID:", user_id);
+        console.log("QTY:", qty);
+
+        // =====================================================
+        // 1) VALIDAR PARÁMETROS
+        // =====================================================
+        if (!user_id) {
+            return res.status(401).json({
                 success: false,
-                message: "Origin and destination locations cannot be the same."
+                message: "Usuario no autenticado."
             });
         }
 
-        // =====================================================
-        // 🟦 2) BEGIN TRANSACTION
-        // =====================================================
+        if (
+            !picking_id ||
+            !product_id ||
+            !location_id ||
+            !warehouse_id ||
+            !warehouse_dest_id ||
+            qty === undefined ||
+            qty === null ||
+            qty === ""
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "Faltan datos requeridos para guardar el traslado."
+            });
+        }
+
+        if (!Number.isFinite(qtyToAdd) || qtyToAdd <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: "La cantidad debe ser mayor que cero."
+            });
+        }
+
+        const validLocalId = (value) =>
+            Number.isInteger(Number(value)) &&
+            Number(value) > 0;
+
+        if (
+            !validLocalId(picking_id) ||
+            !validLocalId(product_id) ||
+            !validLocalId(location_id) ||
+            !validLocalId(warehouse_id) ||
+            !validLocalId(warehouse_dest_id)
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: "El picking, producto, almacén o ubicación tiene un ID inválido."
+            });
+        }
+
+        if (Number(warehouse_id) === Number(warehouse_dest_id)) {
+            return res.status(400).json({
+                success: false,
+                message: "El almacén de origen y el de destino deben ser diferentes."
+            });
+        }
+
+        client = await db.connect();
+
         await client.query("BEGIN");
+        transactionOpen = true;
+
+        // Revierte la transacción y envía una respuesta controlada.
+        const reject = async (status, body) => {
+            await client.query("ROLLBACK");
+            transactionOpen = false;
+
+            return res.status(status).json({
+                success: false,
+                ...body
+            });
+        };
 
         // =====================================================
-        // 🟦 3) LOCK + VALIDAR PICKING (FOR UPDATE)
-        //     - existe
-        //     - state NOT IN done/cancel
-        //     - (opcional) picking_type internal
-        //     - location_id y location_dest_id deben coincidir con lo que envía el request
+        // 2) BLOQUEAR Y VALIDAR EL PICKING
         // =====================================================
-        const pickingQ = `
-      SELECT id, name, state, picking_type, location_id, location_dest_id
-      FROM stock_picking
-      WHERE id = $1
-      FOR UPDATE;
-    `;
-        const pickingR = await client.query(pickingQ, [picking_id]);
+        const pickingR = await client.query(
+            `
+            SELECT
+                id,
+                name,
+                state,
+                picking_type,
+                location_id,
+                location_dest_id,
+                locked
+            FROM stock_picking
+            WHERE id = $1
+            FOR UPDATE
+            `,
+            [picking_id]
+        );
 
         if (pickingR.rowCount === 0) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({ success: false, message: "Picking not found." });
+            return reject(404, {
+                message: "El picking no existe."
+            });
         }
 
         const picking = pickingR.rows[0];
 
         if (["done", "cancel"].includes(String(picking.state))) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({ success: false, message: "Picking is closed (done/cancel)." });
+            return reject(400, {
+                message: "El picking ya está finalizado o cancelado."
+            });
         }
 
-        // si quieres forzar internal:
+        if (picking.locked === true) {
+            return reject(400, {
+                message: `El picking ${picking.name} está cerrado para modificaciones.`
+            });
+        }
+
         if (String(picking.picking_type) !== "internal") {
-            await client.query("ROLLBACK");
-            return res.status(400).json({ success: false, message: "Picking is not internal." });
+            return reject(400, {
+                message: "El picking no corresponde a un traslado interno."
+            });
         }
-        console.log("PICKING", picking.location_id);
-        // validar que request location_id coincida con el picking
+
+        // En este flujo, stock_picking.location_id contiene
+        // el ID local del almacén de origen.
         if (Number(picking.location_id) !== Number(warehouse_id)) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                success: false,
-                message: "Origin location does not match picking origin (stock_picking.location_id)."
+            return reject(400, {
+                message: "El almacén de origen no coincide con el picking."
             });
         }
 
-        if (Number(picking.location_dest_id) !== Number(warehouse_dest_id)) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                success: false,
-                message: "Destination location does not match picking destination (stock_picking.location_dest_id)."
+        if (
+            Number(picking.location_dest_id) !==
+            Number(warehouse_dest_id)
+        ) {
+            return reject(400, {
+                message: "El almacén de destino no coincide con el picking."
             });
         }
 
-        // Si picking estaba draft => confirmed
+        const sourceWarehouseId = Number(picking.location_id);
+
+        // =====================================================
+        // 3) VALIDAR ALMACENES Y OBTENER LOCATIONID ERP
+        // =====================================================
+        const warehouseR = await client.query(
+            `
+            SELECT
+                id,
+                erp_location_id,
+                erp_warehouse_id
+            FROM warehouses
+            WHERE id IN ($1, $2)
+              AND status = 'ACTIVE'
+            `,
+            [sourceWarehouseId, Number(warehouse_dest_id)]
+        );
+
+        if (warehouseR.rowCount !== 2) {
+            return reject(400, {
+                message: "El almacén de origen o destino no existe o está inactivo."
+            });
+        }
+
+        const sourceWarehouse = warehouseR.rows.find(
+            (row) => Number(row.id) === sourceWarehouseId
+        );
+
+        // LocationID es un GUID de Adm Cloud; NO es warehouse_id
+        // ni locations.id de la base de datos local.
+        const erpLocationId = String(
+            sourceWarehouse?.erp_location_id ||
+            sourceWarehouse?.erp_warehouse_id ||
+            ""
+        ).trim();
+
+        if (!erpLocationId) {
+            return reject(400, {
+                code: "ORIGIN_WAREHOUSE_WITHOUT_ERP_ID",
+                message:
+                    "El almacén de origen no tiene un LocationID de Adm Cloud configurado."
+            });
+        }
+
+        // =====================================================
+        // 4) VALIDAR UBICACIÓN FÍSICA LOCAL DE ORIGEN
+        // =====================================================
+        const sourceLocationR = await client.query(
+            `
+            SELECT id
+            FROM locations
+            WHERE id = $1
+              AND warehouse_id = $2
+              AND is_active = true
+              AND location_type = 'STORAGE'
+            LIMIT 1
+            `,
+            [Number(location_id), sourceWarehouseId]
+        );
+
+        if (sourceLocationR.rowCount === 0) {
+            return reject(400, {
+                code: "LOCATION_NOT_IN_ORIGIN_WAREHOUSE",
+                message:
+                    "La ubicación escaneada no está activa, no es de almacenamiento o no pertenece al almacén de origen."
+            });
+        }
+
+        // =====================================================
+        // 5) VALIDAR PRODUCTO Y OBTENER ITEMID ERP
+        // =====================================================
+        const productR = await client.query(
+            `
+            SELECT
+                id,
+                uom_id,
+                sku,
+                erp_id
+            FROM products
+            WHERE id = $1
+              AND deleted_erp = false
+              AND status = 'ACTIVE'
+            LIMIT 1
+            `,
+            [Number(product_id)]
+        );
+
+        if (productR.rowCount === 0) {
+            return reject(400, {
+                message: "El producto no existe o está inactivo."
+            });
+        }
+
+        const product = productR.rows[0];
+        const sku = product.sku;
+        const productUomId = product.uom_id;
+        const erpItemId = String(product.erp_id || "").trim();
+
+        if (!erpItemId) {
+            return reject(400, {
+                code: "PRODUCT_WITHOUT_ERP_ID",
+                message:
+                    "El producto no tiene un ItemID de Adm Cloud configurado."
+            });
+        }
+
+        // =====================================================
+        // 6) VALIDAR INVENTARIO LOCAL EN UBICACIÓN ESCANEADA
+        // =====================================================
+        const invR = await client.query(
+            `
+            SELECT
+                id,
+                qty_available
+            FROM inventory_by_location
+            WHERE product_sku = $1
+              AND warehouse_id = $2
+              AND location_id = $3
+            FOR UPDATE
+            `,
+            [sku, sourceWarehouseId, Number(location_id)]
+        );
+
+        if (invR.rowCount === 0) {
+            return reject(400, {
+                code: "NO_STOCK_IN_LOCATION",
+                message:
+                    "El producto no tiene inventario en la ubicación escaneada."
+            });
+        }
+
+        if (invR.rowCount > 1) {
+            return reject(500, {
+                code: "DUPLICATE_INVENTORY_ROWS",
+                message:
+                    "Se encontraron varias filas de inventario para el mismo producto y ubicación."
+            });
+        }
+
+        const localQtyAvailable = Number(invR.rows[0].qty_available);
+
+        if (!Number.isFinite(localQtyAvailable)) {
+            return reject(500, {
+                code: "INVALID_LOCAL_STOCK",
+                message:
+                    "No se pudo interpretar la cantidad disponible en el WMS."
+            });
+        }
+
+        if (localQtyAvailable < qtyToAdd) {
+            return reject(400, {
+                code: "INSUFFICIENT_LOCAL_STOCK",
+                message:
+                    `Inventario insuficiente en la ubicación escaneada. ` +
+                    `Disponible: ${localQtyAvailable}; solicitado: ${qtyToAdd}.`
+            });
+        }
+
+        // =====================================================
+        // 7) BUSCAR LÍNEA EXISTENTE Y CALCULAR TOTAL A VALIDAR
+        // =====================================================
+        const existingMoveR = await client.query(
+            `
+            SELECT
+                id,
+                product_qty,
+                reserved_qty,
+                state
+            FROM stock_move
+            WHERE picking_id = $1
+              AND product_id = $2
+              AND state NOT IN ('cancel', 'done')
+            LIMIT 1
+            FOR UPDATE
+            `,
+            [Number(picking_id), Number(product_id)]
+        );
+
+        const existingMove = existingMoveR.rows[0] ?? null;
+
+        const previousQty = existingMove
+            ? Number(existingMove.product_qty)
+            : 0;
+
+        if (!Number.isFinite(previousQty) || previousQty < 0) {
+            return reject(500, {
+                code: "INVALID_MOVE_QUANTITY",
+                message:
+                    "La cantidad actual de la línea de traslado es inválida."
+            });
+        }
+
+        // Ejemplo: ya había 7 en esta línea y ahora agregan 5.
+        // Adm Cloud debe confirmar al menos 12, no solamente 5.
+        const totalQtyToValidate = previousQty + qtyToAdd;
+
+        // =====================================================
+        // 8) VALIDAR EXISTENCIA EN ADM CLOUD
+        // =====================================================
+        const stockCheck = await validateTransferStock(
+            erpItemId,
+            erpLocationId,
+            totalQtyToValidate
+        );
+
+        console.log("📦 STOCK CHECK ADM CLOUD:", {
+            erpItemId,
+            erpLocationId,
+            qtyToAdd,
+            totalQtyToValidate,
+            result: stockCheck
+        });
+
+        if (!stockCheck?.approved) {
+            return reject(400, {
+                code:
+                    stockCheck?.code ||
+                    "ERP_STOCK_NOT_APPROVED",
+
+                message:
+                    stockCheck?.message ||
+                    "Adm Cloud no aprobó la cantidad solicitada para el traslado.",
+
+                qty_requested_in_this_scan: qtyToAdd,
+                qty_requested_total: totalQtyToValidate,
+                qty_available_erp:
+                    stockCheck?.qtyAvailable ?? null
+            });
+        }
+
+        // A partir de aquí se permite modificar el picking
+        // y mover el inventario local.
+
+        // =====================================================
+        // 9) CONFIRMAR PICKING SI ESTABA EN DRAFT
+        // =====================================================
         if (String(picking.state) === "draft") {
             await client.query(
-                `UPDATE stock_picking SET state = 'confirmed', write_date = NOW() WHERE id = $1;`,
-                [picking_id]
+                `
+                UPDATE stock_picking
+                SET
+                    state = 'confirmed',
+                    write_date = NOW()
+                WHERE id = $1
+                `,
+                [Number(picking_id)]
             );
         }
 
         // =====================================================
-        // 🟦 4) VALIDAR LOCATION ACTIVA DEL USUARIO + MISMO ORIGEN
-        //     (ideal: usar client, no db)
+        // 10) OBTENER O CREAR UBICACIÓN DEL USUARIO
         // =====================================================
-        const userLocation = await getUserActiveLocation(client, user_id);
-
+        const userLocation = await getUserActiveLocation(
+            client,
+            user_id,
+            sourceWarehouseId
+        );
 
         if (!userLocation) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                success: false,
-                message: "User has no active location assigned."
+            return reject(400, {
+                message: "El usuario no tiene una ubicación activa asignada."
             });
         }
 
-
-        /* el usuario debe estar en el almacén origen
-        if (Number(userLocation.warehouse_id) !== Number(warehouse_id)) {
-            await client.query("ROLLBACK");
-            return res.status(403).json({
-                success: false,
-                message: "User is not in the origin location."
-            });
-        }*/
-
-
-        // =====================================================
-        // 🟦 5) VALIDAR PRODUCTO ACTIVO (lock opcional)
-        // =====================================================
-        console.log("PRODUCT ID: ", product_id);
-
-        const productQ = `
-      SELECT id, uom_id, sku
-      FROM products
-      WHERE id = $1
-        AND deleted_erp = false
-        AND status = 'ACTIVE'
-      LIMIT 1;
-    `;
-        const productR = await client.query(productQ, [product_id]);
-
-        if (productR.rowCount === 0) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                success: false,
-                message: "Product not found or inactive."
-            });
-        }
-        console.log("ORIGEN DE PRODUCTO", productR.rows[0]);
-        const { uom_id: productUomId, sku } = productR.rows[0];
-
-        // =====================================================
-        // 🟦 6) VALIDAR INVENTARIO DISPONIBLE REAL (considerando reservado)
-        //     Usamos FOR UPDATE para lock del inventario origen
-        // =====================================================
-        const invQ = `
-  SELECT id, qty_available
-  FROM inventory_by_location
-  WHERE product_sku = $1
-    AND warehouse_id = $2
-    AND location_id = $3
-  FOR UPDATE;
-`;
-        console.log("$1", sku);
-        console.log("$2", warehouse_id);
-        console.log("$3", location_id);
-        const invR = await client.query(invQ, [sku, warehouse_id, location_id]);
-        console.log(invR);
-        // ❌ no existe inventario en esa ubicación exacta
-        if (invR.rowCount === 0) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                success: false,
-                message: "No inventory found in the specified location."
+        if (
+            Number(userLocation.warehouse_id) !==
+            sourceWarehouseId
+        ) {
+            return reject(400, {
+                message:
+                    "La ubicación del usuario no pertenece al almacén de origen."
             });
         }
 
-        // ⚠️ seguridad: no debería existir más de una fila
-        if (invR.rowCount > 1) {
-            await client.query("ROLLBACK");
-            return res.status(500).json({
-                success: false,
-                message: "Inventory data inconsistency: multiple rows found for same product/location."
-            });
-        }
-
-        // 🔥 qty_available ya es real
-        const availableReal = Number(invR.rows[0].qty_available);
-
-        if (availableReal < Number(qty)) {
-            await client.query("ROLLBACK");
-            return res.status(400).json({
-                success: false,
-                message: `Not enough inventory. Available: ${availableReal}`
-            });
-        }
-
-
-
         // =====================================================
-        // 🟦 7) UPSERT LÓGICO: si existe stock_move (picking_id + product_id) => update
-        //     si no existe => insert
-        //     También puedes lockear la fila existente con FOR UPDATE
+        // 11) CREAR O ACTUALIZAR STOCK_MOVE
         // =====================================================
-        const existingMoveQ = `
-            SELECT id, product_qty, reserved_qty, state
-            FROM stock_move
-            WHERE picking_id = $1
-                AND product_id = $2
-                AND state NOT IN ('cancel', 'done')
-            LIMIT 1
-            FOR UPDATE;
-            `;
-        const existingMoveR = await client.query(existingMoveQ, [picking_id, product_id]);
-
         let move;
         let referenceMoveId;
 
-
-        if (existingMoveR.rowCount > 0) {
-
-            const current = existingMoveR.rows[0];
-
-            // 🔥 acumular qty
-            const newQty = Number(current.product_qty) + Number(qty);
-
-            const updMoveQ = `
+        if (existingMove) {
+            const updMoveR = await client.query(
+                `
                 UPDATE stock_move
                 SET
-                product_qty = $1,
-                state = 'confirmed',
-                write_date = NOW(),
-                user_id = $2,
-                user_location = $3,
-                product_uom_id = COALESCE(product_uom_id, $4)
+                    product_qty = $1,
+                    state = 'confirmed',
+                    write_date = NOW(),
+                    user_id = $2,
+                    user_location = $3,
+                    product_uom_id =
+                        COALESCE(product_uom_id, $4)
                 WHERE id = $5
-                RETURNING *;
-            `;
-
-            const updMoveR = await client.query(updMoveQ, [
-                newQty,
-                user_id,
-                userLocation.id,
-                productUomId,
-                current.id
-            ]);
+                RETURNING *
+                `,
+                [
+                    totalQtyToValidate,
+                    user_id,
+                    userLocation.id,
+                    productUomId,
+                    existingMove.id
+                ]
+            );
 
             move = updMoveR.rows[0];
-            referenceMoveId = current.id;
+            referenceMoveId = existingMove.id;
         } else {
-
-
-
-
-            // Insert nuevo move limpio
-            const insMoveQ = `
-    INSERT INTO stock_move (
-      name,
-      reference,
-      state,
-      product_id,
-      product_qty,
-      quantity_done,
-      warehouse_id,
-      warehouse_dest_id,
-      picking_id,
-      create_date,
-      user_id,
-      product_uom_id,
-      user_location
-    )
-    VALUES (
-      $1,$2,'confirmed',$3,$4,0,$5,$6,$7,NOW(),$8,$9,$10
-    )
-    RETURNING *;
-  `;
-
-            const insMoveR = await client.query(insMoveQ, [
-                `MOVE-${Date.now()}`,
-                picking.name,
-                product_id,
-                qty,
-                warehouse_id,
-                warehouse_dest_id,
-                picking_id,
-                user_id,
-                productUomId,
-                userLocation.id
-            ]);
+            const insMoveR = await client.query(
+                `
+                INSERT INTO stock_move (
+                    name,
+                    reference,
+                    state,
+                    product_id,
+                    product_qty,
+                    quantity_done,
+                    warehouse_id,
+                    warehouse_dest_id,
+                    picking_id,
+                    create_date,
+                    user_id,
+                    product_uom_id,
+                    user_location
+                )
+                VALUES (
+                    $1,
+                    $2,
+                    'confirmed',
+                    $3,
+                    $4,
+                    0,
+                    $5,
+                    $6,
+                    $7,
+                    NOW(),
+                    $8,
+                    $9,
+                    $10
+                )
+                RETURNING *
+                `,
+                [
+                    `MOVE-${Date.now()}`,
+                    picking.name,
+                    Number(product_id),
+                    qtyToAdd,
+                    sourceWarehouseId,
+                    Number(warehouse_dest_id),
+                    Number(picking_id),
+                    user_id,
+                    productUomId,
+                    userLocation.id
+                ]
+            );
 
             move = insMoveR.rows[0];
             referenceMoveId = move.id;
         }
 
-
         // =====================================================
-        // 🟦 8) MOVER INVENTARIO + CREAR INVENTORY_MOVEMENTS
-        //     - ideal: todo dentro del mismo client/tx
+        // 12) MOVER INVENTARIO LOCAL AL USER-HAND
         // =====================================================
-        // IMPORTANTE: decide tu regla:
-        // A) mover inventario real ahora
-        // B) solo reservar ahora y mover cuando se "done"
-        // Tú dijiste: "se mueve la cantidad qty ... con el servicio que ya existe"
-        // => entonces movemos real aquí.
-
-        await moveInventoryBetweenLocations(
-            client,
-            {
-                warehouseId: Number(warehouse_id),
-                productSku: sku,
-                fromLocationId: Number(location_id),
-                toLocationId: Number(userLocation.id),
-                qty: Number(qty)
-            }
-        );
-
-
-        // crear inventory_movements con movement_type = WAREHOUSE_TRANSFER
-        const movementResult = await createInventoryMovement(client, {
+        await moveInventoryBetweenLocations(client, {
+            warehouseId: sourceWarehouseId,
             productSku: sku,
             fromLocationId: Number(location_id),
             toLocationId: Number(userLocation.id),
-            qty: Number(qty),
-            movementType: "MOVE",   // 🔥 importante
-            referenceType: "stock.move",    // opcional pero recomendado
-            referenceId: referenceMoveId,
-            createdBy: user_id,
-            note: `Transfer from ${location_id} to ${userLocation.id}`
+            qty: qtyToAdd
         });
 
+        // =====================================================
+        // 13) REGISTRAR MOVIMIENTO LOCAL
+        // =====================================================
+        const movementResult = await createInventoryMovement(
+            client,
+            {
+                productSku: sku,
+                fromLocationId: Number(location_id),
+                toLocationId: Number(userLocation.id),
+                qty: qtyToAdd,
+                movementType: "MOVE",
+                referenceType: "stock.move",
+                referenceId: referenceMoveId,
+                createdBy: user_id,
+                note:
+                    `Transfer from ${location_id} ` +
+                    `to ${userLocation.id}`
+            }
+        );
 
         // =====================================================
-        // 🟩 9) COMMIT
+        // 14) CONFIRMAR TRANSACCIÓN
         // =====================================================
         await client.query("COMMIT");
+        transactionOpen = false;
 
         return res.status(200).json({
             success: true,
-            message: "Product added to transfer successfully.",
-            picking_id: picking_id,
+            message: "Producto agregado al traslado correctamente.",
+            picking_id,
 
             product: {
-                product_id: product_id,
-                sku: sku,
-                qty_added: Number(qty)
+                product_id,
+                sku,
+                qty_added: qtyToAdd
             },
 
             stock_move: {
@@ -1259,38 +1482,40 @@ export async function addProductToInternalPicking(req, res) {
                 state: move.state
             },
 
-            inventory_movement: movementResult.rows[0]
+            admcloud_stock_check: {
+                qty_requested_total: totalQtyToValidate,
+                qty_available: stockCheck.qtyAvailable
+            },
+
+            inventory_movement:
+                movementResult.rows[0]
         });
-
-
     } catch (error) {
-        try { await client.query("ROLLBACK"); } catch (_) { }
-
-        console.error("🔥 ERROR REAL saveInternalPickingProduct:", error);
-
-        // si el error ya es controlado (tiene status)
-        if (error.status) {
-            return res.status(error.status).json({
-                success: false,
-                message: error.message
-            });
+        if (client && transactionOpen) {
+            try {
+                await client.query("ROLLBACK");
+            } catch (rollbackError) {
+                console.error(
+                    "Error revirtiendo addProductToInternalPicking:",
+                    rollbackError
+                );
+            }
         }
 
-        // si viene de tus validaciones manuales
-        if (error.message) {
-            return res.status(400).json({
-                success: false,
-                message: error.message
-            });
-        }
+        console.error(
+            "🔥 ERROR REAL addProductToInternalPicking:",
+            error
+        );
 
-        // error desconocido
-        return res.status(500).json({
+        return res.status(error?.status || 500).json({
             success: false,
-            message: "Server error inesperado"
+            code: error?.code || "SAVE_INTERNAL_PICKING_ERROR",
+            message:
+                error?.message ||
+                "Error inesperado al guardar el producto en el traslado."
         });
     } finally {
-        client.release();
+        client?.release();
     }
 }
 
@@ -1361,230 +1586,407 @@ export async function clearPickingLocations(req, res) {
     }
 }
 
-
-//Delete a stock move and revert inventory movements
+// Cancelar una línea de traslado y revertir sus movimientos de inventario.
 export async function deleteWarehouseTransferLine(req, res) {
-    const client = await db.connect();
-    console.log("funciona funciona funciona");
+    const userId = req.user?.id;
+    const deleteLineId = Number(req.body?.deleteLineId);
+
+    if (!userId) {
+        return res.status(401).json({
+            success: false,
+            message: "Usuario no autenticado."
+        });
+    }
+
+    if (
+        !Number.isInteger(deleteLineId) ||
+        deleteLineId <= 0
+    ) {
+        return res.status(400).json({
+            success: false,
+            message: "deleteLineId debe ser un ID válido."
+        });
+    }
+
+    let client;
+    let transactionOpen = false;
+
     try {
+        client = await db.connect();
+
         await client.query("BEGIN");
+        transactionOpen = true;
 
-        const userId = req.user?.id;
-        const { deleteLineId } = req.body;
-        console.log(userId);
-        console.log(deleteLineId);
+        // Revierte la transacción antes de responder.
+        const fail = async (status, data) => {
+            if (transactionOpen) {
+                await client.query("ROLLBACK");
+                transactionOpen = false;
+            }
 
-        // -------------------------------------------------
-        // 1. VALIDAR USER
-        // -------------------------------------------------
-        if (!userId) {
-            return res.status(401).json({
+            return res.status(status).json({
                 success: false,
-                message: "Usuario no autenticado"
+                ...data
             });
-        }
+        };
 
         // -------------------------------------------------
-        // 2. VALIDAR ID LINEA
+        // 1. VALIDAR USUARIO Y LEER PERMISOS
         // -------------------------------------------------
-        if (!deleteLineId) {
-            return res.status(400).json({
-                success: false,
-                message: "deleteLineId requerido"
-            });
-        }
-
-        // -------------------------------------------------
-        // 3. BUSCAR PERMISOS
-        // -------------------------------------------------
-        const userQuery = await client.query(`
+        const userQuery = await client.query(
+            `
             SELECT permissions
             FROM users
             WHERE id = $1
-            AND is_active = true
+              AND is_active = true
             LIMIT 1
-        `, [userId]);
+            `,
+            [userId]
+        );
 
-        if (!userQuery.rows.length) {
-            return res.status(403).json({
-                success: false,
-                message: "Usuario no activo o no existe"
+        if (userQuery.rowCount === 0) {
+            return fail(403, {
+                message: "Usuario no activo o no existe."
             });
         }
 
-        const permissions = userQuery.rows[0].permissions || {};
+        const permissions =
+            userQuery.rows[0].permissions || {};
 
-        const canDelete =
-            permissions?.warehouse_transfer?.delete_stock_line === true;
-
-        if (!canDelete) {
-            return res.status(400).json({
-                success: false,
-                title: "Acceso no permitido.",
-                message: "Este usuario no tiene permiso para borrar líneas de stock."
-            });
-        }
+        const canDeleteOtherUsersLines =
+            permissions?.warehouse_transfer
+                ?.delete_stock_line === true;
 
         // -------------------------------------------------
-        // 4. BUSCAR LINEA STOCK MOVE
+        // 2. BUSCAR EL PICKING ASOCIADO A LA LÍNEA
         // -------------------------------------------------
-        const lineQuery = await client.query(`
-            SELECT 
-                id,
-                product_qty,
-                quantity_done,
-                reserved_qty,
-                warehouse_id,
-                user_id,
-                user_location,
-                picking_id,
-                state
+        const lineReference = await client.query(
+            `
+            SELECT picking_id
             FROM stock_move
             WHERE id = $1
             LIMIT 1
-        `, [deleteLineId]);
+            `,
+            [deleteLineId]
+        );
 
-        if (!lineQuery.rows.length) {
-            return res.status(404).json({
-                success: false,
-                message: "Línea de traslado no existe"
+        if (lineReference.rowCount === 0) {
+            return fail(404, {
+                title: "Línea no encontrada",
+                message:
+                    "La línea de traslado no existe."
+            });
+        }
+
+        const pickingId =
+            lineReference.rows[0].picking_id;
+
+        console.log("🗑 LÍNEA:", deleteLineId);
+        console.log("📦 PICKING:", pickingId);
+
+        // -------------------------------------------------
+        // 3. BLOQUEAR Y VALIDAR EL PICKING
+        // -------------------------------------------------
+        const pickingResult = await client.query(
+            `
+            SELECT id, name, state, locked
+            FROM stock_picking
+            WHERE id = $1
+            FOR UPDATE
+            `,
+            [pickingId]
+        );
+
+        if (pickingResult.rowCount === 0) {
+            return fail(404, {
+                title: "Traslado no encontrado",
+                message:
+                    "El traslado asociado a esta línea no existe."
+            });
+        }
+
+        const picking = pickingResult.rows[0];
+
+        if (
+            !picking.state ||
+            ["done", "cancel"].includes(
+                String(picking.state)
+            )
+        ) {
+            return fail(409, {
+                title: "Traslado finalizado",
+                message:
+                    `El traslado ${picking.name} está ` +
+                    `${picking.state || "sin estado"} ` +
+                    "y no permite eliminar líneas."
+            });
+        }
+
+        if (picking.locked === true) {
+            return fail(409, {
+                title: "Transferencia cerrada",
+                message:
+                    `El traslado ${picking.name} está bloqueado ` +
+                    "y no permite eliminar líneas."
+            });
+        }
+
+        // -------------------------------------------------
+        // 4. BLOQUEAR LA LÍNEA Y OBTENER SU CREADOR
+        // -------------------------------------------------
+        const lineQuery = await client.query(
+            `
+            SELECT
+                sm.id,
+                sm.product_qty,
+                sm.quantity_done,
+                sm.reserved_qty,
+                sm.warehouse_id,
+                sm.user_id,
+                sm.user_location,
+                sm.picking_id,
+                sm.state,
+                u.full_name AS creator_name
+            FROM stock_move sm
+            LEFT JOIN users u
+              ON u.id = sm.user_id
+            WHERE sm.id = $1
+              AND sm.picking_id = $2
+            FOR UPDATE OF sm
+            `,
+            [deleteLineId, pickingId]
+        );
+
+        if (lineQuery.rowCount === 0) {
+            return fail(409, {
+                title: "Línea modificada",
+                message:
+                    "La línea cambió durante la operación. Intente nuevamente."
             });
         }
 
         const line = lineQuery.rows[0];
-        const pickingId = line.picking_id;
-        console.log("PICKING DE LINEA", pickingId);
 
-        // -------------------------------------------------
-        // 5. VALIDAR ESTADO
-        // -------------------------------------------------
-        if (["done", "cancel"].includes(line.state)) {
-            return res.status(400).json({
-                success: false,
-                message: "No se puede eliminar una línea ya finalizada o cancelada"
+        if (
+            ["done", "cancel"].includes(
+                String(line.state)
+            )
+        ) {
+            return fail(409, {
+                title: "Línea finalizada",
+                message:
+                    "No se puede eliminar una línea ya finalizada o cancelada."
+            });
+        }
+
+        const isOwner =
+            Number(line.user_id) === Number(userId);
+
+        // El creador puede borrar su línea.
+        // Otro usuario necesita el permiso especial.
+        if (
+            !isOwner &&
+            !canDeleteOtherUsersLines
+        ) {
+            const creatorName =
+                line.creator_name?.trim() ||
+                `usuario ID ${
+                    line.user_id ?? "desconocido"
+                }`;
+
+            return fail(200, {
+                code: "LINE_OWNER_ONLY",
+                title: "Línea de otro usuario",
+                message:
+                    `Esta línea fue creada por ${creatorName}. ` +
+                    `Solo ${creatorName} puede eliminarla, ` +
+                    "salvo un usuario con permiso para borrar líneas ajenas.",
+                titleColor: "red",
+                createdBy: creatorName
             });
         }
 
         // -------------------------------------------------
-        // 6. VALIDAR OWNER
+        // 5. BUSCAR MOVIMIENTOS ORIGINALES
         // -------------------------------------------------
-        if (Number(line.user_id) !== Number(userId)) {
-            return res.status(403).json({
-                success: false,
-                message: "No puede eliminar una línea creada por otro usuario"
-            });
-        }
-
-        const query = `
-      SELECT id, name, state, locked
-      FROM stock_picking
-      WHERE id = $1
-      AND state NOT IN ('done','cancel')
-      LIMIT 1
-    `;
-
-        const { rows } = await client.query(query, [pickingId]);
-
-        // ❌ no existe o ya está done/cancel
-        if (rows.length === 0) {
-            return {
-                success: false,
-                title: "Picking no válido",
-                message: "El traslado ya está completado, cancelado o no existe."
-            };
-        }
-
-        const picking = rows[0];
-        console.log("PICKING", picking);
-
-        // 🔒 si está locked
-        if (picking.locked === true) {
-            console.log("Error PICKING BLOCKED")
-            return res.status(400).json({
-                success: false,
-                title: "Transferencia cerrada",
-                message: `El picking ${picking.name} está cerrado y no puede eliminarse ninguna linea.`
-            });
-        }
-
-
-        // -------------------------------------------------
-        // 7. CANCELAR LINEA
-        // -------------------------------------------------
-        await client.query(`
-            UPDATE stock_move
-            SET state='cancel',
-                write_date = NOW()
-            WHERE id=$1
-        `, [deleteLineId]);
-
-        // -------------------------------------------------
-        // 8. BUSCAR MOVIMIENTOS INVENTARIO
-        // -------------------------------------------------
-        const movements = await client.query(`
-            SELECT 
+        const movements = await client.query(
+            `
+            SELECT
+                id,
                 product_sku,
                 from_location_id,
                 to_location_id,
                 qty
             FROM inventory_movements
             WHERE reference_id = $1
-            AND reference_type = 'stock.move'
-        `, [deleteLineId]);
+              AND reference_type = 'stock.move'
+            FOR UPDATE
+            `,
+            [deleteLineId]
+        );
 
-        // -------------------------------------------------
-        // 9. REVERSAR INVENTARIO
-        // -------------------------------------------------
-        for (const mv of movements.rows) {
+        console.log(
+            "🔎 MOVIMIENTOS A REVERTIR:",
+            movements.rowCount
+        );
 
-            const product_sku = mv.product_sku;
-            const from_location_id = mv.from_location_id;
-            const to_location_id = mv.to_location_id;
-            const qty = mv.qty;
-
-            // 🔁 devolver inventario
-            await moveInventoryBetweenLocations(client, {
-                warehouseId: Number(line.warehouse_id),
-                productSku: product_sku,
-                fromLocationId: Number(to_location_id),
-                toLocationId: Number(from_location_id),
-                qty: Number(qty)
-            });
-
-            // 🧾 log inventario
-            await createInventoryMovement(client, {
-                productSku: product_sku,
-                fromLocationId: Number(to_location_id),
-                toLocationId: Number(from_location_id),
-                qty: Number(qty),
-                movementType: "MOVE",
-                referenceType: "stock.move(cancel)",
-                referenceId: deleteLineId,
-                createdBy: userId,
-                note: `Cancelación de línea ${deleteLineId}`
+        if (movements.rowCount === 0) {
+            return fail(409, {
+                title: "Movimiento no encontrado",
+                message:
+                    "La línea no tiene movimientos de inventario asociados. " +
+                    "No se canceló para evitar una diferencia de inventario."
             });
         }
 
+        // -------------------------------------------------
+        // 6. DEVOLVER INVENTARIO Y REGISTRAR LA REVERSA
+        // -------------------------------------------------
+        for (const mv of movements.rows) {
+            const movementQty = Number(mv.qty);
+
+            if (
+                !Number.isFinite(movementQty) ||
+                movementQty <= 0
+            ) {
+                throw new Error(
+                    `El movimiento ${mv.id} tiene una cantidad inválida.`
+                );
+            }
+
+            console.log("↩️ REVIRTIENDO MOVIMIENTO:", {
+                originalMovementId: mv.id,
+                productSku: mv.product_sku,
+                fromLocationId:
+                    mv.to_location_id,
+                toLocationId:
+                    mv.from_location_id,
+                qty: movementQty
+            });
+
+            // Ejemplo del movimiento original:
+            // 44 -> 270, cantidad 10.
+            //
+            // Reversa:
+            // 270 -> 44, cantidad 10.
+            await moveInventoryBetweenLocations(
+                client,
+                {
+                    warehouseId:
+                        Number(line.warehouse_id),
+
+                    productSku:
+                        mv.product_sku,
+
+                    fromLocationId:
+                        Number(mv.to_location_id),
+
+                    toLocationId:
+                        Number(mv.from_location_id),
+
+                    qty:
+                        movementQty
+                }
+            );
+
+            // Registrar también la reversa en
+            // inventory_movements.
+            await createInventoryMovement(
+                client,
+                {
+                    productSku:
+                        mv.product_sku,
+
+                    fromLocationId:
+                        Number(mv.to_location_id),
+
+                    toLocationId:
+                        Number(mv.from_location_id),
+
+                    qty:
+                        movementQty,
+
+                    movementType:
+                        "MOVE",
+
+                    referenceType:
+                        "stock.move(cancel)",
+
+                    referenceId:
+                        deleteLineId,
+
+                    createdBy:
+                        userId,
+
+                    note:
+                        `Reversión de línea ${deleteLineId}: ` +
+                        `movimiento ${mv.id}, ` +
+                        `${mv.to_location_id} → ` +
+                        `${mv.from_location_id}, ` +
+                        `cantidad ${movementQty}`
+                }
+            );
+        }
+
+        // -------------------------------------------------
+        // 7. CANCELAR LA LÍNEA
+        // -------------------------------------------------
+        const cancelledLine = await client.query(
+            `
+            UPDATE stock_move
+            SET
+                state = 'cancel',
+                write_date = NOW()
+            WHERE id = $1
+              AND state NOT IN ('done', 'cancel')
+            RETURNING id
+            `,
+            [deleteLineId]
+        );
+
+        if (cancelledLine.rowCount !== 1) {
+            throw new Error(
+                "No se pudo cancelar la línea de traslado."
+            );
+        }
+
         await client.query("COMMIT");
+        transactionOpen = false;
 
         return res.status(200).json({
             success: true,
-            message: "Línea eliminada correctamente"
+            message:
+                "Línea eliminada y movimientos revertidos correctamente.",
+            deleteLineId,
+            movementsReverted:
+                movements.rowCount
         });
-
     } catch (error) {
-        await client.query("ROLLBACK");
+        if (client && transactionOpen) {
+            try {
+                await client.query("ROLLBACK");
+                transactionOpen = false;
+            } catch (rollbackError) {
+                console.error(
+                    "Error revirtiendo transacción:",
+                    rollbackError
+                );
+            }
+        }
 
-        console.error("deleteWarehouseTransferLine:", error);
+        console.error(
+            "deleteWarehouseTransferLine:",
+            error
+        );
 
         return res.status(500).json({
             success: false,
-            message: "Server error",
+            message:
+                "No se pudo eliminar la línea ni revertir su inventario.",
             error: error.message
         });
-
     } finally {
-        client.release();
+        client?.release();
     }
 }
 

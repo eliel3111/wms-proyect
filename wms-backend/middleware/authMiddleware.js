@@ -1,38 +1,85 @@
 import jwt from "jsonwebtoken";
+import { db } from "../db.js";
 
-export function authMiddleware(req, res, next) {
-
-  console.log("🔍 authMiddleware ejecutándose...");
-  console.log("Authorization header:", req.headers.authorization);
-
-  // 1. Leer el header Authorization
+export async function authMiddleware(req, res, next) {
+  // 1. Leer Authorization: Bearer <token>
   const authHeader = req.headers.authorization;
 
-  console.log(authHeader);
-
   if (!authHeader) {
-    return res.status(401).json({ message: "No token provided" });
+    return res.status(401).json({
+      message: "No token provided",
+    });
   }
 
-  // Esperamos el formato: "Bearer <token>"
   const [scheme, token] = authHeader.split(" ");
 
   if (scheme !== "Bearer" || !token) {
-    return res.status(401).json({ message: "Invalid Authorization format" });
+    return res.status(401).json({
+      message: "Invalid Authorization format",
+    });
   }
 
+  // 2. Verificar el JWT
+  let decoded;
+
   try {
-    // 2. Verificar el token
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
+  } catch (error) {
+    console.error("JWT ERROR:", error);
 
-    // 3. Guardar info del usuario en req.user
-    // decoded suele tener: { id, role, iat, exp }
-    req.user = decoded;
+    return res.status(401).json({
+      message: "Invalid or expired token",
+    });
+  }
 
-    // 4. Pasar al siguiente middleware / controlador
-    next();
-  } catch (err) {
-    console.error("JWT ERROR:", err);
-    return res.status(401).json({ message: "Invalid or expired token" });
+  if (
+    typeof decoded !== "object" ||
+    !Number.isSafeInteger(decoded.id) ||
+    decoded.id <= 0
+  ) {
+    return res.status(401).json({
+      message: "Invalid token payload",
+    });
+  }
+
+  // 3. Comprobar el estado ACTUAL del usuario en la base de datos
+  try {
+    const result = await db.query(
+      `
+      SELECT id, role, is_active
+      FROM users
+      WHERE id = $1
+      `,
+      [decoded.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(403).json({
+        message: "User account is unavailable",
+      });
+    }
+
+    const user = result.rows[0];
+
+    if (user.is_active !== true) {
+      return res.status(403).json({
+        message: "User account is inactive",
+      });
+    }
+
+    // Usar el rol actual de la base de datos.
+    req.user = {
+      ...decoded,
+      id: user.id,
+      role: user.role,
+    };
+
+    return next();
+  } catch (error) {
+    console.error("AUTH DATABASE ERROR:", error);
+
+    return res.status(500).json({
+      message: "Internal Server Error",
+    });
   }
 }
