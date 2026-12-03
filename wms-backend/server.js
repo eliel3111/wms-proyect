@@ -143,7 +143,15 @@ console.log(resultado);
     console.error(error);
   }
 }
-app.use(express.json());
+
+
+app.use(express.json({
+  verify: (req, res, buffer) => {
+    if (req.originalUrl.split("?")[0] === "/api/crm/instagram/webhook") {
+      req.rawBody = Buffer.from(buffer);
+    }
+  },
+}));
 
 //startAdmCloudCron();
 
